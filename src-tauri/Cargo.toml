@@ -1,0 +1,45 @@
+[package]
+name = "tulpa-studio"
+version = "0.4.54"
+description = "Tulpa Studio — the system for training LLMs inside the Goetica platform (conversation, LoRA shelf, dataset composer, raise, gates)"
+authors = ["Qalarc"]
+edition = "2021"
+license = "MIT"
+homepage = "https://goetica.ai"
+repository = "https://github.com/qalarc/tulpa-studio-public"
+readme = "README.md"
+publish = false
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "tulpa_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+futures-util = "0.3"
+# protocol-asset: required by the assetProtocol config (scene images on disk)
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-opener = "2"
+# v0.2.2 DATASET COMPOSER: native multi-select file dialog (composer_browse)
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# HTTP client for the Ollama + genmedia APIs — rustls instead of native-tls
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# v0.4.4 COMPARE: async sleep in the sequential runner loop (tauri already
+# pulls tokio transitively; declaring it for tokio::time is zero-cost)
+tokio = { version = "1", features = ["time"] }
+
+# v0.3.3: release profile — thin LTO + single codegen unit. Smaller binary
+# (cross-crate inlining actually lands) at effectively the same wall-clock for
+# a graph this size; codegen-units=1 only costs on clean full rebuilds.
+[profile.release]
+lto = "thin"
+codegen-units = 1

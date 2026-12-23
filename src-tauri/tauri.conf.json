@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tulpa Studio",
+  "version": "0.4.54",
+  "identifier": "com.fivelidz.tulpa",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "TULPA STUDIO",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 980,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage", "deb"],
+    "category": "DeveloperTool",
+    "copyright": "Copyright © 2026 goetica.ai (Qalarc)",
+    "shortDescription": "The system for training LLMs on your own hardware",
+    "longDescription": "Tulpa Studio is the system for training LLMs inside the Goetica platform: build a character's training set, raise it as a LoRA on your own hardware, gate it, and run it locally through Ollama. Free and local: your machine, your models, your characters.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

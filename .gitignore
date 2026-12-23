@@ -1,0 +1,26 @@
+# Rust / Tauri build artifacts
+/src-tauri/target/
+target/
+**/*.rs.bk
+*.pdb
+
+
+# Node (only the ui/md.test.js runner — no dependencies today)
+node_modules/
+
+# Python
+__pycache__/
+
+# Local runtime data — yours, never committed
+scenes/
+shelf_exports/
+gate_reports/
+logs/
+raise/
+raise_exports/
+raise_profiles/
+presets.json.bak-*
+*.log
+
+# OS / editor
+.DS_Store

@@ -1,0 +1,64 @@
+name: CI
+
+# Proves the claim the README makes: the app builds and its tests pass on a
+# clean machine with no engine workspace, no models and no private state.
+# `cargo test` must be green with the engine-dependent tests reported ignored.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: build + test (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: WebKitGTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libxdo-dev patchelf pkg-config build-essential nodejs xvfb
+
+      - name: Doctor (read-only pre-flight)
+        run: scripts/doctor.sh || true   # warnings are optional features
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: |
+          cargo test --locked 2>&1 | tee test.log
+          grep -q "test result: ok" test.log
+          ! grep -q "FAILED" test.log
+
+      - name: Frontend tests
+        run: node ui/md.test.js
+
+      - name: Build the binary
+        working-directory: src-tauri
+        run: cargo build --release --locked
+
+      - name: UI smoke test against the demo server
+        # The window must open headless with no real Ollama and stay up. A
+        # crash at startup fails this step.
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          TULPA_OLLAMA_URL: http://127.0.0.1:11499
+          TULPA_MEDIA_STUDIO_URL: http://127.0.0.1:11499
+        run: |
+          python3 scripts/demo_ollama.py --port 11499 &
+          sleep 1
+          curl -sf http://127.0.0.1:11499/api/tags
+          xvfb-run -a src-tauri/target/release/tulpa-studio &
+          APP=$!
+          sleep 15
+          kill -0 "$APP"
+          echo "app launched headless against the demo server and is still running (pid $APP)"

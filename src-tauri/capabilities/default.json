@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Tulpa Studio main-window capability. opener:allow-open-path backs the SETTINGS → WIKI link-outs and file-open buttons; it is scoped to the user's home directory through a path variable resolved at RUNTIME, so nothing is pinned to one machine. dialog:default backs the DATASET COMPOSER file picker (the primary path is the Rust composer_browse command). App-defined Rust commands (get_tags, ollama_chat, …) are not ACL-gated and need no entries here; outbound web links go through the host-allow-listed open_external command.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [
+        { "path": "$HOME/**" }
+      ]
+    },
+    "dialog:default"
+  ]
+}
