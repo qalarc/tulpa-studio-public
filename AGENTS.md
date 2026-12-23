@@ -179,6 +179,65 @@ those features report what is missing rather than failing silently; set
 
 ---
 
+## Getting models
+
+`models/catalog.json` is the machine-readable answer to "which model, where
+from, under what licence": one entry per model, one variant per quantisation,
+and for every file its size and SHA-256. It is written for agents as much as
+for people — read it before guessing which base to pull. Live copy:
+`https://raw.githubusercontent.com/qalarc/tulpa-studio-public/main/models/catalog.json`.
+
+```bash
+python3 scripts/get_models.py list                                        # the catalog, one command per variant
+python3 scripts/get_models.py install glm-4.7-flash-abliterated --dry-run # the plan; nothing is downloaded
+python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama  # pull it, then create the house tag
+```
+
+`scripts/get_models.py` is standard-library Python and runs on its own —
+outside a checkout:
+
+```bash
+curl -fsSL -o get_models.py https://raw.githubusercontent.com/qalarc/tulpa-studio-public/main/scripts/get_models.py
+python3 get_models.py list            # reads the live catalog; --catalog or TULPA_CATALOG_URL override
+```
+
+| Entry | What it is | Comes from |
+|---|---|---|
+| `glm-4.7-flash` | the stock base the app is built around | Ollama library tag `glm-4.7-flash`, `unsloth/GLM-4.7-Flash-GGUF`, or the HF safetensors (`bf16`) |
+| `glm-4.7-flash-abliterated` | the refusal-direction-removed base — a third-party MIT derivative by `huihui-ai` | `mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF` through Ollama, or the HF safetensors |
+| `tulpa-engine-kit` | the engine workspace above | **planned** — not published; `install` refuses it |
+
+Rules of the road:
+
+- **`install` is a multi-GB download — rule 2 applies.** Show the `--dry-run`
+  plan first and install only when the human asked.
+- **Sources are tried in order: Ollama, then HTTPS, then torrent.** Ollama
+  verifies its own digests. A file download is checked against the catalog's
+  size and SHA-256; interrupted, the `.part` is kept and the same command
+  resumes. Nothing is ever deleted.
+- **`--ollama` creates the house tag** (`glm-4.7-flash:32k`,
+  `glm-4.7-flash-abl:32k`) from the pulled model plus the catalog's
+  TEMPLATE/PARAMETER lines. SHELF builds every adapter on `glm-4.7-flash:32k`
+  (`shelf.rs`, `OLLAMA_BASE_TAG`); a fresh machine has no such tag, so nothing
+  on the shelf can run until it exists. **An existing house tag is left
+  alone** — every adapter is built `FROM` it, so repointing it is not
+  something a download does on its own; `--replace-tag` says to.
+- **The `bf16` variants are the training bases.** They land in the engine
+  layout above (`$TULPA_WEIGHTS_HOME/models/<name>`), or where `--dest` or
+  `TULPA_MODELS_DIR` points.
+- **Licences travel with the entry.** Every model in the catalog is upstream
+  and MIT-licensed today; Qalarc hosts none of the bytes. Re-check the licence
+  field before pointing anyone at a new source.
+- **To change the catalog:** edit the specs in `scripts/build_catalog.py`,
+  run it — it reads every size and hash from the Hub, so nothing is typed by
+  hand and nothing is uploaded — then `python3 scripts/get_models.py check`.
+  CI runs the installer tests and that check, and reports (without failing)
+  when the file is stale against the Hub.
+- `python3 scripts/get_models.py verify <file> --sha256 <hex>` checks any file
+  against a hash you already hold.
+
+---
+
 ## Command surface (Rust ↔ UI)
 
 The frontend calls these through `invoke(...)`; they are defined in

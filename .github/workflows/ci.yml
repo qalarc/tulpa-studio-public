@@ -41,6 +41,18 @@ jobs:
       - name: Frontend tests
         run: node ui/md.test.js
 
+      - name: Model catalog + installer
+        # The catalog must be valid and every entry must plan an install.
+        run: |
+          python3 scripts/test_get_models.py
+          python3 scripts/get_models.py check --catalog models/catalog.json
+
+      - name: Catalog staleness (reported, not failed)
+        # Compares models/catalog.json with a fresh read of the Hub. It depends
+        # on a third-party network, so drift is reported and the build stays green.
+        continue-on-error: true
+        run: python3 scripts/build_catalog.py --check
+
       - name: Build the binary
         working-directory: src-tauri
         run: cargo build --release --locked

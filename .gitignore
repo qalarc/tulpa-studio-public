@@ -22,5 +22,11 @@ raise_profiles/
 presets.json.bak-*
 *.log
 
+# Model weights fetched by scripts/get_models.py into ./models (no TULPA_WEIGHTS_HOME)
+models/*/
+models/*.gguf
+models/*.safetensors
+models/*.part
+
 # OS / editor
 .DS_Store

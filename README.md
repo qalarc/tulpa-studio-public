@@ -108,6 +108,22 @@ ollama pull <model>               # any model from ollama.com/library
 - **MODELS** → see what is installed, what it costs in RAM, pull or unload.
 - **LIBRARY** → run the starter prompt bank across your models and compare.
 
+**The base it is built around is GLM-4.7-Flash** (`ollama pull glm-4.7-flash`,
+17.7 GiB) and its refusal-direction-removed derivative
+([`huihui-ai`](https://huggingface.co/huihui-ai/Huihui-GLM-4.7-Flash-abliterated),
+MIT — the base the abliterated adapters train on). Both are listed with every
+quantisation, size, SHA-256, licence and RAM cost in
+[`models/catalog.json`](models/catalog.json), and one standard-library script
+fetches them and creates the tags the app expects:
+
+```bash
+python3 scripts/get_models.py list                                        # what's there and where from
+python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama  # pull it, create glm-4.7-flash-abl:32k
+```
+
+Each model carries its own licence; this repo's MIT covers the app, not the
+weights. Details for agents: [AGENTS.md › Getting models](AGENTS.md#getting-models).
+
 ### For the LoRA features (RAISE · SHELF · FOUNDRY)
 
 Training, adapter conversion and blending drive a **Tulpa engine workspace** —
@@ -166,7 +182,9 @@ build, run, test or verify this app: prerequisites, the doctor script, every
 environment variable, the command surface, and the rules (never start
 training or a paid cloud run unless the human asked). It also documents
 `scripts/demo_ollama.py`, a fake Ollama that brings the whole UI up with no
-model in memory.
+model in memory. The model catalog (`models/catalog.json`) and
+`scripts/get_models.py` — which lists, checks and fetches the base models —
+are documented there too.
 
 ## Licence
 
