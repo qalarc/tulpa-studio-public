@@ -473,7 +473,8 @@ mod tests {
             d.total_gb, d.used_gb, d.avail_gb, d.swap_used_gb, d.swap_total_gb, d.load1,
             d.train_running, d.train_paused, d.train_rss_gb, d.train_up
         );
-        assert!(d.total_gb > 16.0 && d.total_gb < 2048.0, "implausible MemTotal {:.1}", d.total_gb);
+        // the floor must fit ANY machine: a 16 GB CI runner reports ~15 GiB
+        assert!(d.total_gb > 0.5 && d.total_gb < 2048.0, "implausible MemTotal {:.1}", d.total_gb);
         assert!(d.avail_gb >= 0.0 && d.avail_gb <= d.total_gb);
         assert!(d.used_gb >= 0.0 && d.used_gb <= d.total_gb);
         assert!(d.swap_used_gb >= 0.0 && d.swap_used_gb <= d.swap_total_gb.max(1.0));
