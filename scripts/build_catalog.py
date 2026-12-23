@@ -123,7 +123,7 @@ def model_info(repo):
     return m
 
 
-def build():
+def build(today=TODAY):
     stock, abl = model_info(STOCK), model_info(ABL)
     for repo, m, want in ((STOCK, stock, "MIT"), (ABL, abl, "MIT")):
         lic = (m.get("cardData") or {}).get("license")
@@ -136,7 +136,7 @@ def build():
 
     return {
         "spec": "tulpa-model-catalog/1",
-        "updated": TODAY,
+        "updated": today,
         "publisher": "goetica.ai",
         "homepage": "https://goetica.ai",
         "notes": (
@@ -228,14 +228,22 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="exit 1 if models/catalog.json differs from a rebuild")
     a = ap.parse_args()
-    text = json.dumps(build(), indent=2, ensure_ascii=False) + "\n"
     if a.check:
         current = CATALOG.read_text(encoding="utf-8") if CATALOG.is_file() else ""
-        if current != text:
+        # `updated` is the build date, not content: rebuilding on another day
+        # (a CI runner on UTC, say) must not read as drift.
+        held = None
+        if current.lstrip().startswith("{"):
+            try:
+                held = json.loads(current).get("updated")
+            except ValueError:
+                pass
+        if json.dumps(build(held or TODAY), indent=2, ensure_ascii=False) + "\n" != current:
             print(f"{CATALOG} is stale — run: python3 scripts/build_catalog.py")
             return 1
         print("catalog is up to date")
         return 0
+    text = json.dumps(build(), indent=2, ensure_ascii=False) + "\n"
     CATALOG.parent.mkdir(parents=True, exist_ok=True)
     CATALOG.write_text(text, encoding="utf-8")
     models = json.loads(text)["models"]
