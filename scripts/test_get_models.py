@@ -30,6 +30,7 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.hits.append(self.path)
         path = self.root / urllib.parse.unquote(self.path.lstrip("/"))
         if not path.is_file():
             self.send_error(404)
@@ -59,8 +60,9 @@ class serving:
         self.root = Path(root)
 
     def __enter__(self):
-        handler = type("Handler", (_Handler,), {"root": self.root, "ranges_seen": []})
+        handler = type("Handler", (_Handler,), {"root": self.root, "ranges_seen": [], "hits": []})
         self.ranges_seen = handler.ranges_seen
+        self.hits = handler.hits
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -113,20 +115,19 @@ class GetModelsTests(unittest.TestCase):
             code = gm.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def fake_ollama(self, has_tag=False):
-        """A fake `ollama` first on PATH: it logs its arguments and, for
-        `create`, the Modelfile it was given. `show <tag>` succeeds when
-        has_tag is set. Returns the log path."""
+    def fake_ollama(self, *existing_tags):
+        """A fake `ollama` first on PATH. It logs its arguments and, for `create`,
+        the Modelfile it was given; `show <tag>` answers from the tag list, which
+        starts with existing_tags and grows as tags are created. Returns the log path."""
         fake_bin = self.root / "bin"
         fake_bin.mkdir(exist_ok=True)
-        log = self.root / "ollama.log"
-        if has_tag:
-            (self.root / "ollama.has_tag").write_text("", encoding="utf-8")
+        log, tags = self.root / "ollama.log", self.root / "ollama.tags"
+        tags.write_text("".join(f"{t}\n" for t in existing_tags), encoding="utf-8")
         (fake_bin / "ollama").write_text(
             "#!/bin/sh\n"
             f"echo \"$@\" >> {log}\n"
-            f"if [ \"$1\" = show ]; then [ -f {self.root}/ollama.has_tag ] && exit 0; exit 1; fi\n"
-            "if [ \"$1\" = create ]; then cat \"$4\" >> " + str(log) + "; fi\n",
+            f"if [ \"$1\" = show ]; then grep -qxF \"$2\" {tags} && exit 0; exit 1; fi\n"
+            f"if [ \"$1\" = create ]; then cat \"$4\" >> {log}; echo \"$2\" >> {tags}; fi\n",
             encoding="utf-8")
         (fake_bin / "ollama").chmod(0o755)
         old_path = os.environ["PATH"]
@@ -245,6 +246,33 @@ class GetModelsTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("incomplete", err)
 
+    def test_a_finished_file_is_kept_and_not_downloaded_again(self):
+        data = os.urandom(60_000)
+        srv = serving(self.root)
+        with srv as base:
+            (self.root / "m.bin").write_bytes(data)
+            path = self.write_catalog(catalog(entry("m", f"{base}/{{file}}", data)))
+            dest = self.root / "out"
+            for _ in range(2):
+                code, out, _ = self.run_main("install", "m", "--catalog", path, "--dest", str(dest))
+                self.assertEqual(code, 0, out)
+            self.assertIn("already here — sha256 ok", out)
+        self.assertEqual(len(srv.hits), 1)
+        self.assertEqual((dest / "m.bin").read_bytes(), data)
+
+    def test_a_file_that_does_not_match_is_never_overwritten(self):
+        with serving(self.root) as base:
+            (self.root / "m.bin").write_bytes(b"the catalog's bytes")
+            path = self.write_catalog(catalog(entry("m", f"{base}/{{file}}", b"the catalog's bytes")))
+            dest = self.root / "out"
+            dest.mkdir()
+            (dest / "m.bin").write_bytes(b"someone else's bytes")
+            code, out, err = self.run_main("install", "m", "--catalog", path, "--dest", str(dest))
+        self.assertEqual(code, 1)
+        self.assertIn("does not match the catalog", err)
+        self.assertIn("Nothing was overwritten", err)
+        self.assertEqual((dest / "m.bin").read_bytes(), b"someone else's bytes")
+
     def test_multi_file_variant_uses_the_file_template(self):
         a, b = os.urandom(20_000), os.urandom(30_000)
         with serving(self.root) as base:
@@ -324,7 +352,7 @@ class GetModelsTests(unittest.TestCase):
         # Every shelf adapter is built FROM the house tag: repointing it is
         # not something a download does on its own.
         path = self.house(["PARAMETER num_ctx 32768"])
-        log = self.fake_ollama(has_tag=True)
+        log = self.fake_ollama("glm-4.7-flash-abl:32k")
         code, out, err = self.run_main("install", "abl", "--catalog", path, "--dest", str(self.root / "out"),
                                        "--ollama", "--json")
         self.assertEqual(code, 0, out)
@@ -355,6 +383,73 @@ class GetModelsTests(unittest.TestCase):
         self.assertEqual(build_catalog.GLM_TEMPLATE.count("\n"), 3)
         self.assertTrue(build_catalog.GLM_TEMPLATE.startswith("[gMASK]<sop>{{ if .System }}<|system|>"))
         self.assertTrue(build_catalog.GLM_TEMPLATE.endswith("<|assistant|>\n{{ .Response }}"))
+
+    # ---- character adapters -------------------------------------------------
+
+    def lora_catalog(self, data, base):
+        """A base entry and a character adapter that rides on its Ollama tag."""
+        lora = {"name": "t1", "format": "gguf-lora", "ram_gb": 23, "file": "char.gguf",
+                "size_bytes": len(data), "sha256": sha(data), "tulpa_dir": "adapters",
+                "ollama_tag": "glm-4.7-flash-abl:char", "modelfile_from": "glm-4.7-flash-abl:32k",
+                "modelfile_lines": ['PARAMETER stop "<|user|>"', 'SYSTEM "You are a test character."'],
+                "sources": [{"kind": "https", "url": f"{base}/{{file}}"}]}
+        base_model = {"id": "base-abl", "name": "base", "role": "base", "license": {"spdx": "MIT"},
+                      "variants": [{"name": "ollama", "format": "ollama",
+                                    "sources": [{"kind": "ollama", "ref": "hf.co/o/r:Q4_K_M"}]}]}
+        char = {"id": "char", "name": "Char", "role": "character", "license": {"spdx": "MIT"},
+                "requires": "base-abl", "variants": [lora]}
+        return catalog(base_model, char)
+
+    def test_a_character_adapter_rides_on_its_base_tag(self):
+        data = os.urandom(70_000)
+        with serving(self.root) as base:
+            (self.root / "char.gguf").write_bytes(data)
+            path = self.write_catalog(self.lora_catalog(data, base))
+            os.environ["TULPA_WEIGHTS_HOME"] = str(self.root / "engine")
+            log = self.fake_ollama("glm-4.7-flash-abl:32k")
+            code, out, err = self.run_main("install", "char", "--catalog", path, "--ollama", "--json")
+            self.assertEqual(code, 0, out + err)
+            res = json.loads(out)
+            self.assertEqual((res["via"], res["ollama_imported"], res["lora"], res["requires"]),
+                             ("https", True, True, "base-abl"))
+            adapter = (self.root / "engine" / "adapters" / "char.gguf").resolve()
+            self.assertEqual(adapter.read_bytes(), data)
+            text = log.read_text(encoding="utf-8")
+            self.assertIn("create glm-4.7-flash-abl:char -f ", text)
+            self.assertIn(f"\nFROM glm-4.7-flash-abl:32k\nADAPTER {adapter}\n"
+                          'PARAMETER stop "<|user|>"\nSYSTEM "You are a test character."\n', text)
+
+    def test_an_adapter_waits_for_its_base(self):
+        data = os.urandom(70_000)
+        with serving(self.root) as base:
+            (self.root / "char.gguf").write_bytes(data)
+            path = self.write_catalog(self.lora_catalog(data, base))
+            log = self.fake_ollama()                      # no base tag yet
+            code, out, err = self.run_main("install", "char", "--catalog", path,
+                                           "--dest", str(self.root / "out"), "--ollama", "--json")
+            self.assertEqual(code, 0, out + err)
+            res = json.loads(out)
+            self.assertEqual((res["ollama_imported"], res["ollama_needs_base"]),
+                             (False, "glm-4.7-flash-abl:32k"))
+            self.assertIn("get_models.py install base-abl --ollama", err)
+            self.assertNotIn("create", log.read_text(encoding="utf-8"))
+            # the plan says the same before anything is downloaded
+            code, out, err = self.run_main("install", "char", "--catalog", path, "--dry-run")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("ADAPTER <the downloaded adapter>", out)
+            self.assertIn("needs the base model 'base-abl'", out)
+
+    def test_check_names_an_adapter_that_cannot_be_placed(self):
+        bad = self.lora_catalog(b"1", "http://x")
+        bad["models"][1]["requires"] = "not-in-this-catalog"
+        del bad["models"][1]["variants"][0]["modelfile_from"]
+        path = self.write_catalog(bad)
+        code, out, err = self.run_main("check", "--catalog", path)
+        self.assertEqual(code, 1)
+        self.assertIn("requires 'not-in-this-catalog'", err)
+        self.assertIn("a gguf-lora needs modelfile_from", err)
+        code, out, _ = self.run_main("list", "--catalog", path)
+        self.assertIn("needs: not-in-this-catalog — the base model this adapter rides on", out)
 
     def test_a_planned_entry_is_listed_and_cannot_be_installed(self):
         cat = catalog({"id": "kit", "name": "Tulpa engine kit", "role": "engine-kit", "license": "MIT",

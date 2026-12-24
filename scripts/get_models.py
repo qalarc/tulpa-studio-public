@@ -27,11 +27,14 @@ A variant may offer several kinds of source; they are tried in this order:
               transmission-cli). Never the only way to get a file.
 
 Environment: TULPA_CATALOG_URL (default catalog), TULPA_MODELS_DIR (where
-files land), TULPA_WEIGHTS_HOME (a catalog entry's `tulpa.dir` is resolved
+files land), TULPA_WEIGHTS_HOME (a catalog entry's `tulpa_dir` is resolved
 under it), TULPA_SIGNING_PUBKEY (minisign public key — a signed catalog is
 verified when `minisign` is installed).
 
-Catalog format (spec "tulpa-model-catalog/1"): see models/catalog.json.
+Catalog format (spec "tulpa-model-catalog/1"): see models/catalog.json. A
+variant with "format": "gguf-lora" is a character adapter: a small file that
+rides on a base tag (`modelfile_from`), installed with `--ollama` as
+`FROM <base>` + `ADAPTER <file>`. Its model names the base entry in `requires`.
 """
 
 import argparse
@@ -205,6 +208,7 @@ def plan(model, variant):
             "license": license_of(model), "hosting": model.get("hosting", "upstream"),
             "ollama_tag": v.get("ollama_tag"), "modelfile_from": v.get("modelfile_from"),
             "modelfile_lines": v.get("modelfile_lines") or [],
+            "lora": v.get("format") == "gguf-lora", "requires": model.get("requires"),
             "tulpa_dir": (v.get("tulpa_dir") or (model.get("tulpa") or {}).get("training_dir")),
             "files": [{k: f[k] for k in ("path", "size_bytes", "sha256") if k in f} for f in files_of(v)]
             if any(s.get("kind") in ("https", "torrent") for s in sources_of(model, v)) else [],
@@ -256,6 +260,8 @@ def cmd_list(args):
         print(f"  role: {m.get('role', '?')} · license: {license_of(m) or '?'} · "
               f"hosted: {m.get('hosting', 'upstream')}"
               + (f" · min RAM: {ram} GB" if ram else ""))
+        if m.get("requires"):
+            print(f"  needs: {m['requires']} — the base model this adapter rides on")
         if m.get("summary"):
             print(f"  {m['summary']}")
         for v in m["variants"]:
@@ -278,8 +284,16 @@ def sha256_file(path):
 
 
 def fetch(url, dest, size=None, sha256=None, log=print):
-    """Download url → dest. A leftover dest.part is resumed, never a finished file."""
+    """Download url → dest. A finished dest is checked and kept; a leftover dest.part is resumed."""
     dest = Path(dest)
+    if dest.is_file() and (size is not None or sha256):
+        got, digest = dest.stat().st_size, sha256_file(dest)
+        if (size is None or got == size) and (not sha256 or digest == sha256.lower()):
+            log(f"  {dest.name}: already here — sha256 ok")
+            return dest
+        raise CatalogError(f"{dest} exists but does not match the catalog (have {got} bytes, "
+                           f"sha256 {digest[:16]}…). Nothing was overwritten — move it aside, "
+                           "or install elsewhere with --dest.")
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.is_file() else 0
@@ -376,9 +390,12 @@ def cmd_install(args):
                 s = {**s, "urls": s["urls"][:3] + [f"… +{len(s['urls']) - 3} more; every file is in the catalog"]}
             out("  " + json.dumps(s))
         if p["ollama_tag"] and p["modelfile_lines"]:
-            out(f"  with --ollama: ollama create {p['ollama_tag']} -f <Modelfile: FROM "
-                f"{p['modelfile_from'] or '<the downloaded .gguf>'} + {len(p['modelfile_lines'])} "
-                "PARAMETER/TEMPLATE line(s)>")
+            head = (f"FROM {p['modelfile_from']} + ADAPTER <the downloaded adapter>" if p["lora"]
+                    else f"FROM {p['modelfile_from'] or '<the downloaded .gguf>'}")
+            out(f"  with --ollama: ollama create {p['ollama_tag']} -f <Modelfile: {head}"
+                f" + {len(p['modelfile_lines'])} PARAMETER/TEMPLATE/SYSTEM line(s)>")
+        if p["requires"]:
+            out(f"  needs the base model '{p['requires']}' in Ollama first")
         if args.json:
             json.dump({"dry_run": True, **p}, sys.stdout, indent=2)
             print()
@@ -432,17 +449,26 @@ def cmd_install(args):
     # The name Tulpa Studio expects (`ollama_tag`) is a derived tag: the model
     # that was just pulled or downloaded, plus the catalog's TEMPLATE/PARAMETER lines.
     tag = v.get("ollama_tag")
-    imported, kept = False, False
+    imported, kept, needs = False, False, None
     if args.ollama and tag and v.get("modelfile_lines"):
-        if via == "ollama":
-            base = v.get("modelfile_from") or pulled
+        lora = v.get("format") == "gguf-lora"
+        gguf = next((f for f in installed_files if str(f).endswith(".gguf")), None)
+        if lora:
+            # An adapter rides on a base tag; the file just downloaded is the ADAPTER line.
+            head = [f"FROM {v['modelfile_from']}", f"ADAPTER {gguf.resolve()}"] if gguf and v.get("modelfile_from") else None
+        elif via == "ollama":
+            head = [f"FROM {v.get('modelfile_from') or pulled}"]
         else:
-            gguf = next((f for f in installed_files if str(f).endswith(".gguf")), None)
-            base = str(gguf.resolve()) if gguf else None
-        if base is None:
-            out("  no .gguf was downloaded — nothing to import into Ollama")
+            head = [f"FROM {gguf.resolve()}"] if gguf else None
+        if head is None:
+            out("  no usable file was downloaded — nothing to import into Ollama")
         elif not shutil.which("ollama"):
-            out(f"  ollama is not on PATH — import later: ollama create {tag} -f Modelfile  (FROM {base})")
+            out(f"  ollama is not on PATH — import later: ollama create {tag} -f Modelfile  ({' '.join(head)})")
+        elif lora and not tag_exists(v["modelfile_from"]):
+            needs = v["modelfile_from"]
+            out(f"  {needs} is not in Ollama yet — install the base first "
+                f"(get_models.py install {model.get('requires') or needs} --ollama), then rerun this command; "
+                "the adapter file is kept")
         elif tag_exists(tag) and not args.replace_tag:
             # An existing house tag is load-bearing: every shelf adapter is
             # built FROM it. Repointing it is the human's call.
@@ -452,13 +478,14 @@ def cmd_install(args):
         else:
             with tempfile.TemporaryDirectory() as d:
                 mf = Path(d) / "Modelfile"
-                mf.write_text("\n".join([f"FROM {base}"] + list(v["modelfile_lines"])) + "\n", encoding="utf-8")
+                mf.write_text("\n".join(head + list(v["modelfile_lines"])) + "\n", encoding="utf-8")
                 out(f"creating {tag} (the tag Tulpa Studio looks for):")
                 imported = run(["ollama", "create", tag, "-f", str(mf)], out) == 0
                 if imported:
                     out(f"  done — Tulpa Studio lists it as {tag}")
     if args.json:
         json.dump({"installed": True, "via": via, "ollama_imported": imported, "ollama_tag_kept": kept,
+                   "ollama_needs_base": needs,
                    "dir": str(dest_dir), "files": [str(f) for f in installed_files], **p},
                   sys.stdout, indent=2)
         print()
@@ -473,14 +500,20 @@ def cmd_check(args):
     """Validate a catalog before it is published."""
     cat = load_catalog(resolve_catalog(args.catalog))
     problems, planned = [], 0
+    ids = {m.get("id") for m in cat["models"]}
     for m in cat["models"]:
         if is_planned(m):
             planned += 1
             continue
         if not plan(m, None)["steps"]:
             problems.append(f"{m['id']}: no source on its default variant")
+        if m.get("requires") and m["requires"] not in ids:
+            problems.append(f"{m['id']}: requires '{m['requires']}', which is not in this catalog")
         for v in m["variants"]:
             srcs = sources_of(m, v)
+            if v.get("format") == "gguf-lora" and not (v.get("modelfile_from") and v.get("ollama_tag")):
+                problems.append(f"{m['id']}@{v.get('name')}: a gguf-lora needs modelfile_from "
+                                "(the base tag it rides on) and ollama_tag")
             if any(s.get("kind") in ("https", "torrent") for s in srcs):
                 for f in files_of(v):
                     if not f.get("size_bytes") or not f.get("sha256"):

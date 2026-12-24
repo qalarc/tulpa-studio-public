@@ -12,8 +12,11 @@
   quantisation. `scripts/get_models.py` lists, checks and fetches them and
   creates the `:32k` house tags a fresh machine does not have. Everything in
   it is upstream and MIT-licensed; Qalarc hosts none of the bytes yet. The
-  engine kit the LoRA features need is listed as `planned`. Repo-level: this
-  changes no code in the app.
+  engine kit the LoRA features need is listed as `planned`. The installer also
+  places a character adapter (`gguf-lora`) on its base tag once that base is
+  in Ollama, keeps a finished file it has already verified, and never
+  overwrites one that does not match. Repo-level: this changes no code in the
+  app.
 
 ## v0.4.54 (public release — portable workspace, first public build)
 

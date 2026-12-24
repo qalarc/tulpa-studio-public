@@ -225,6 +225,12 @@ Rules of the road:
 - **The `bf16` variants are the training bases.** They land in the engine
   layout above (`$TULPA_WEIGHTS_HOME/models/<name>`), or where `--dest` or
   `TULPA_MODELS_DIR` points.
+- **A character adapter is a catalog entry too.** A variant with
+  `"format": "gguf-lora"` is a small LoRA file that rides on a base tag:
+  `install <id> --ollama` creates the tag from `FROM <modelfile_from>` +
+  `ADAPTER <file>`, and waits until the base it names in `requires` is in
+  Ollama. A finished file that already matches its hash is kept, never
+  downloaded twice; one that does not match is never overwritten.
 - **Licences travel with the entry.** Every model in the catalog is upstream
   and MIT-licensed today; Qalarc hosts none of the bytes. Re-check the licence
   field before pointing anyone at a new source.
