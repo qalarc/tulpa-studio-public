@@ -132,7 +132,9 @@ python3 scripts/get_models.py install stolas --ollama                     # a ch
 LoRA adapter plus the prompt that runs it (MIT), at
 [`Qalarc/tulpa-stolas-GLM-4.7-Flash-abl`](https://huggingface.co/Qalarc/tulpa-stolas-GLM-4.7-Flash-abl)
 and [`Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl`](https://huggingface.co/Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl).
-They need the abliterated base first.
+They need the abliterated base. Inside the app: **MODELS → its card → INSTALL**,
+then **GET MORE** installs a character on it — the app makes the house tag it
+expects from what MODELS pulled. From a terminal: the `get_models.py` lines above.
 
 **Where to find more.** Every adapter is trained on one base, and runs on
 that one:

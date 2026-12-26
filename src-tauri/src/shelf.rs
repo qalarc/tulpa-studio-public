@@ -357,12 +357,11 @@ fn split_adapter_tag(tag: &str) -> Option<(TrainedBase, &str)> {
     tag.strip_prefix(OLLAMA_PREFIX).map(|rest| (TrainedBase::Stock, rest))
 }
 
-/// What to say when `ollama show <base tag>` did not succeed: Ollama not
-/// running and base not installed read differently, and only one of them is
-/// fixed by installing a model.
+/// What to say when a base is in Ollama neither as its house tag nor under
+/// any of the catalog's names. Ollama not running and base not installed
+/// read differently, and only one of them is fixed by installing a model.
 fn base_check_failure(base: TrainedBase, stderr: &str) -> String {
-    let low = stderr.to_lowercase();
-    if low.contains("connect") || low.contains("running") || low.contains("refused") {
+    if ollama_unreachable(stderr) {
         return format!(
             "Ollama is not running — start it, then install again (ollama show {} said: {})",
             base.base_tag(),
@@ -370,32 +369,171 @@ fn base_check_failure(base: TrainedBase, stderr: &str) -> String {
         );
     }
     format!(
-        "{} is not in Ollama, and this adapter was trained on {}. Install that base first (README → Getting models): python3 scripts/get_models.py install {} --ollama",
+        "{} is not in Ollama, and this adapter was trained on {}. Install that base first — MODELS → its card → INSTALL, then install the adapter again and the app makes this tag itself — or from a terminal: python3 scripts/get_models.py install {} --ollama (README → Getting models)",
         base.base_tag(),
         base.noun(),
         base.catalog_id()
     )
 }
 
-/// Stop an install before it starts when the house base it would be stacked
-/// on is not in Ollama. Without this the job failed a moment later, inside
-/// a log, with nothing to say which base was missing.
-fn require_base_tag(base: TrainedBase) -> Result<(), String> {
+fn ollama_unreachable(stderr: &str) -> bool {
+    let low = stderr.to_lowercase();
+    low.contains("connect") || low.contains("running") || low.contains("refused")
+}
+
+/// Is a tag in Ollama? Three answers, because "not installed" and "Ollama
+/// is not running" call for different things.
+#[derive(Debug, Clone, PartialEq)]
+enum TagState {
+    Present,
+    Missing,
+    Unreachable(String),
+}
+
+fn ollama_tag_state(tag: &str) -> TagState {
     match Command::new("ollama")
-        .args(["show", base.base_tag()])
+        .args(["show", tag])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
     {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(base_check_failure(
-            base,
-            &String::from_utf8_lossy(&o.stderr),
-        )),
-        Err(e) => Err(format!(
+        Ok(o) if o.status.success() => TagState::Present,
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).into_owned();
+            if ollama_unreachable(&err) {
+                TagState::Unreachable(format!(
+                    "Ollama is not running — start it, then try again (ollama show {tag} said: {})",
+                    err.trim()
+                ))
+            } else {
+                TagState::Missing
+            }
+        }
+        Err(e) => TagState::Unreachable(format!(
             "the ollama command was not found ({e}) — install Ollama, or put it on PATH"
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// the shipped catalog — the house base tags, made by the app
+// ---------------------------------------------------------------------------
+//
+// `models/catalog.json` is what `scripts/get_models.py` reads. It is embedded
+// here so the app can build a house base tag itself out of a base that is
+// already in Ollama under one of the catalog's names (MODELS → INSTALL lands
+// them that way) — no Python, no engine workspace, on every platform.
+
+const CATALOG_JSON: &str = include_str!("../../models/catalog.json");
+
+#[derive(Deserialize)]
+struct CatalogVariant {
+    #[serde(default)]
+    default: Option<bool>,
+    ollama_tag: Option<String>,
+    modelfile_from: Option<String>,
+    #[serde(default)]
+    modelfile_lines: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CatalogModel {
+    id: String,
+    #[serde(default)]
+    variants: Vec<CatalogVariant>,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    #[serde(default)]
+    models: Vec<CatalogModel>,
+}
+
+/// The catalog's variants of `base` that can become its house tag — those
+/// with a Modelfile — default first.
+fn base_sources(base: TrainedBase) -> Vec<CatalogVariant> {
+    let Ok(cat) = serde_json::from_str::<Catalog>(CATALOG_JSON) else {
+        return vec![];
+    };
+    let house = base.base_tag();
+    let mut sources: Vec<CatalogVariant> = cat
+        .models
+        .into_iter()
+        .find(|m| m.id == base.catalog_id())
+        .map(|m| m.variants)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| {
+            v.ollama_tag.as_deref() == Some(house)
+                && v.modelfile_from.is_some()
+                && !v.modelfile_lines.is_empty()
+        })
+        .collect();
+    sources.sort_by_key(|v| !v.default.unwrap_or(false));
+    sources
+}
+
+/// The Modelfile that turns a pulled variant into the house tag — the lines
+/// `get_models.py` writes: `FROM <variant>`, then the catalog's lines.
+fn catalog_modelfile(v: &CatalogVariant) -> String {
+    let mut m = format!("FROM {}\n", v.modelfile_from.as_deref().unwrap_or_default());
+    m.push_str(&v.modelfile_lines.join("\n"));
+    m.push('\n');
+    m
+}
+
+/// How the house base an install needs came to be in Ollama.
+#[derive(Debug, Clone, PartialEq)]
+enum BaseReady {
+    /// Already there.
+    Present,
+    /// Made by the app from a variant of that base already pulled under its
+    /// own name — the form MODELS → INSTALL lands it in.
+    CreatedFrom(String),
+}
+
+impl BaseReady {
+    fn note(&self) -> String {
+        match self {
+            BaseReady::Present => String::new(),
+            BaseReady::CreatedFrom(from) => format!(" (the app made the base tag from {from})"),
+        }
+    }
+}
+
+/// Make sure the house base an install stacks on is in Ollama. Present: done.
+/// A variant of that base already pulled: the house tag is created from it,
+/// sharing the weights. Neither: refused, with both ways to get it named.
+fn ensure_base_tag(base: TrainedBase) -> Result<BaseReady, String> {
+    let house = base.base_tag();
+    match ollama_tag_state(house) {
+        TagState::Present => return Ok(BaseReady::Present),
+        TagState::Unreachable(why) => return Err(why),
+        TagState::Missing => {}
+    }
+    for v in base_sources(base) {
+        let from = v.modelfile_from.clone().unwrap_or_default();
+        match ollama_tag_state(&from) {
+            TagState::Present => {
+                let mf = hf_path(&format!("Modelfile.tulpa_base_{}", house.replace(':', "-")));
+                std::fs::write(&mf, catalog_modelfile(&v))
+                    .map_err(|e| format!("cannot write {}: {e}", mf.display()))?;
+                let mut cmd = Command::new("ollama");
+                cmd.args(["create", house, "-f"]).arg(&mf).current_dir(hf_base());
+                let out = run_with_deadline(cmd, 180)?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "could not make {house} from {from}: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                return Ok(BaseReady::CreatedFrom(from));
+            }
+            TagState::Unreachable(why) => return Err(why),
+            TagState::Missing => {}
+        }
+    }
+    Err(base_check_failure(base, ""))
 }
 
 /// The COMPAT heuristic for HF search rows (spec-exact):
@@ -834,7 +972,7 @@ pub fn hf_job_status(job: String) -> Result<JobStatus, String> {
 /// Checked before a job is written, so a system without them is told at the
 /// button — the spawn answered "success" there either way, and the job simply
 /// never started.
-const JOB_NEEDS_SHELL: &str = "this job runs as a shell script and needs bash, setsid and nohup, which this system does not have. Character adapters already in GGUF form still install with INSTALL, and from a terminal: python3 scripts/get_models.py install <id> --ollama (README → Getting models)";
+const JOB_NEEDS_SHELL: &str = "this job runs as a shell script and needs bash, setsid and nohup, which this system does not have — local training, PEFT conversion and cloud runs are Linux-only. GGUF adapters still install with INSTALL, and from a terminal: python3 scripts/get_models.py install <id> --ollama (README → Getting models)";
 
 fn job_shell_ready() -> Result<(), String> {
     #[cfg(windows)]
@@ -1042,7 +1180,7 @@ pub fn hf_install_adapter(short: String) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("cannot create adapters dir: {e}"))?;
     // stacked on the base the adapter names — never on an assumed one
     let base = trained_base(&dir, &short);
-    require_base_tag(base)?;
+    let base_ready = ensure_base_tag(base)?;
     let tag = format!("{}{}", base.prefix(), tag_name_for_short(&short));
 
     let script = format!(
@@ -1080,8 +1218,9 @@ echo "done: $TAG"
         "started": true, "job": short, "tag": tag, "script": sh,
         "base_tag": base.base_tag(),
         "note": format!(
-            "converting peft → GGUF → ollama tag on {} (detached; poll hf_job_status)",
-            base.noun()
+            "converting peft → GGUF → ollama tag on {}{} (detached; poll hf_job_status)",
+            base.noun(),
+            base_ready.note()
         )
     }))
 }
@@ -1107,7 +1246,7 @@ pub fn hf_install_gguf(short: String) -> Result<serde_json::Value, String> {
         ));
     }
     let base = trained_base(&dir, &short);
-    require_base_tag(base)?;
+    let base_ready = ensure_base_tag(base)?;
     let tag = format!("{}{}", base.prefix(), tag_name_for_short(&short));
     let mf = hf_path(&format!("Modelfile.tulpa_{short}"));
     std::fs::write(&mf, adapter_modelfile(base.base_tag(), &gguf))
@@ -1135,7 +1274,11 @@ pub fn hf_install_gguf(short: String) -> Result<serde_json::Value, String> {
         "started": true, "job": short, "tag": tag, "modelfile": mf.display().to_string(),
         "gguf": gguf.display().to_string(),
         "base_tag": base.base_tag(),
-        "note": format!("gguf adapter → ollama tag on {}, no conversion", base.noun())
+        "note": format!(
+            "gguf adapter → ollama tag on {}, no conversion{}",
+            base.noun(),
+            base_ready.note()
+        )
     }))
 }
 
@@ -1395,7 +1538,7 @@ pub fn blend_create(
     for t in &tags {
         ggufs.push(adapter_gguf_for_tag(t)?);
     }
-    require_base_tag(base)?;
+    ensure_base_tag(base)?;
     let job = format!("blend-{name}");
     let tag = format!("{}blend-{name}", base.prefix());
 
@@ -1473,12 +1616,8 @@ pub fn open_url(url: String) -> Result<String, String> {
     if url.contains("..") || url.contains(' ') {
         return Err(format!("refusing odd URL: {url}"));
     }
-    Command::new("xdg-open")
-        .arg(&url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("xdg-open failed: {e}"))?;
+    // the system's own opener on every platform
+    crate::open_with_system(&url)?;
     Ok(url)
 }
 
@@ -1861,6 +2000,8 @@ mod tests {
         let missing = base_check_failure(TrainedBase::Abl, "Error: model not found\n");
         assert!(missing.contains("glm-4.7-flash-abl:32k is not in Ollama"), "{missing}");
         assert!(missing.contains("abliterated base"), "{missing}");
+        // both ways to get it: in the app, and from a terminal
+        assert!(missing.contains("MODELS"), "{missing}");
         assert!(missing.contains("python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama"), "{missing}");
         let stock = base_check_failure(TrainedBase::Stock, "Error: model not found");
         assert!(stock.contains("get_models.py install glm-4.7-flash --ollama"), "{stock}");
@@ -1920,10 +2061,37 @@ mod tests {
         assert!(m.starts_with("FROM glm-4.7-flash:32k\n"));
     }
 
+    /// The catalog the app ships can build both house base tags, and the
+    /// default it would use is the one the MODELS page offers to pull.
+    #[test]
+    fn the_shipped_catalog_makes_both_house_tags() {
+        let abl = base_sources(TrainedBase::Abl);
+        assert!(!abl.is_empty(), "no catalog source for the abliterated base");
+        assert_eq!(abl[0].default, Some(true), "the default comes first");
+        let abl_from = abl[0].modelfile_from.clone().unwrap();
+        assert_eq!(abl_from, "hf.co/mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF:Q4_K_M");
+        assert_eq!(abl[0].ollama_tag.as_deref(), Some("glm-4.7-flash-abl:32k"));
+        let m = catalog_modelfile(&abl[0]);
+        assert!(m.starts_with(&format!("FROM {abl_from}\nTEMPLATE \"")), "{m}");
+        assert!(m.contains("PARAMETER num_ctx 32768\n"), "{m}");
+        assert!(m.ends_with('\n') && !m.ends_with("\n\n"), "{m:?}");
+
+        let stock = base_sources(TrainedBase::Stock);
+        assert_eq!(stock[0].modelfile_from.as_deref(), Some("glm-4.7-flash"));
+        assert_eq!(stock[0].ollama_tag.as_deref(), Some("glm-4.7-flash:32k"));
+        let m = catalog_modelfile(&stock[0]);
+        assert!(m.starts_with("FROM glm-4.7-flash\nPARAMETER "), "{m}");
+
+        // the MODELS catalog card pulls exactly the default the app would use
+        let ui = include_str!("../../ui/main.js");
+        assert!(ui.contains(&format!("pull: \"{abl_from}\"")), "MODELS does not offer {abl_from}");
+    }
+
     /// End to end against a stand-in `ollama`: a downloaded GGUF pack whose
     /// Modelfile names the abliterated base installs on that base, under that
-    /// base's prefix, with the right Modelfile handed to `ollama create`; and
-    /// the install refuses, naming the fix, while that base is not installed.
+    /// base's prefix, with the right Modelfile handed to `ollama create`; the
+    /// house base tag is made by the app from the base MODELS pulls; and the
+    /// install refuses, naming the fix, while no form of that base is there.
     #[cfg(unix)]
     #[test]
     fn gguf_install_runs_against_a_stand_in_ollama() {
@@ -1942,8 +2110,9 @@ mod tests {
         )
         .unwrap();
 
-        // the stand-in: `show` succeeds for the one base named in base_present;
-        // `create` records its arguments and copies the Modelfile it was given
+        // the stand-in: `show` succeeds for any tag listed in base_present;
+        // `create` adds its tag to that list, records its arguments, and
+        // copies the Modelfile it was given
         let bin = tmp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let stand_in = bin.join("ollama");
@@ -1953,8 +2122,8 @@ mod tests {
                 r#"#!/bin/sh
 echo "$*" >> "{calls}"
 case "$1" in
-  show) if [ "$2" = "$(cat "{present}" 2>&1)" ]; then exit 0; fi; echo "Error: model not found" >&2; exit 1 ;;
-  create) shift; while [ $# -gt 0 ]; do if [ "$1" = "-f" ]; then cp "$2" "{copy}"; fi; shift; done; exit 0 ;;
+  show) if grep -qx -- "$2" "{present}" 2>&1; then exit 0; fi; echo "Error: model not found" >&2; exit 1 ;;
+  create) shift; echo "$1" >> "{present}"; shift; while [ $# -gt 0 ]; do if [ "$1" = "-f" ]; then cp "$2" "{copy}"; fi; shift; done; exit 0 ;;
 esac
 exit 0
 "#,
@@ -1994,7 +2163,24 @@ exit 0
         assert!(err.contains("get_models.py install glm-4.7-flash-abliterated --ollama"), "{err}");
         assert!(!tmp.join("Modelfile.tulpa_lora-fake").exists(), "nothing written on refusal");
 
-        // the base is there: installed on it, under its prefix
+        // the base MODELS pulls — under its hf.co name, no house tag yet: the
+        // app makes the house tag from it, then installs on it
+        let models_name = "hf.co/mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF:Q4_K_M";
+        std::fs::write(tmp.join("base_present"), format!("glm-4.7-flash:32k\n{models_name}\n")).unwrap();
+        let v = hf_install_gguf("lora-fake".into()).expect("install");
+        assert_eq!(v["tag"], "glm-4.7-flash-abl:fake");
+        assert!(
+            v["note"].as_str().unwrap().contains(&format!("the app made the base tag from {models_name}")),
+            "{v}"
+        );
+        let base_mf = tmp.join("Modelfile.tulpa_base_glm-4.7-flash-abl-32k");
+        let base_mf_text = std::fs::read_to_string(&base_mf).unwrap();
+        assert!(base_mf_text.starts_with(&format!("FROM {models_name}\nTEMPLATE \"")), "{base_mf_text:?}");
+        assert!(base_mf_text.contains("PARAMETER num_ctx 32768\n"), "{base_mf_text:?}");
+        let calls = std::fs::read_to_string(tmp.join("calls")).unwrap();
+        assert!(calls.contains(&format!("create glm-4.7-flash-abl:32k -f {}", base_mf.display())), "{calls}");
+
+        // the house tag is there: installed on it, under its prefix
         std::fs::write(tmp.join("base_present"), "glm-4.7-flash-abl:32k").unwrap();
         let v = hf_install_gguf("lora-fake".into()).expect("install");
         assert_eq!(v["tag"], "glm-4.7-flash-abl:fake");

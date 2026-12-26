@@ -45,9 +45,10 @@ background downloader keeps landing):
 - Actions per row. An adapter is stacked on **the base it was trained on**,
   read from the adapter itself (`adapter_config.json`, its Modelfile or its
   README): `glm-4.7-flash:32k` for the stock base, `glm-4.7-flash-abl:32k`
-  for the abliterated one, and the new tag takes that base's prefix. If the
-  base is not in Ollama yet the button refuses and names the
-  `get_models.py install …` line that fetches it.
+  for the abliterated one, and the new tag takes that base's prefix. If that
+  base is in Ollama only under the name MODELS pulls it by (`hf.co/…`), the
+  app makes the house tag from it first; if the base is not there at all,
+  the button refuses and names both ways to get it.
   - **peft adapters → [ CONVERT & INSTALL ]** — the proven pipeline path:
     peft → `convert_lora_to_gguf.py` (f16) → Modelfile `FROM <that base>`
     + `ADAPTER` → `ollama create <prefix><name>` (prefix noise stripped:

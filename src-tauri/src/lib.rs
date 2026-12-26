@@ -600,7 +600,7 @@ fn media_studio_base() -> String {
     paths::media_studio_base()
 }
 
-/// xdg-open fallback for the SETTINGS → WIKI link-outs. Primary path is the
+/// Fallback opener for the SETTINGS → WIKI link-outs. Primary path is the
 /// opener PLUGIN (`window.__TAURI__.opener.openPath`, permission granted in
 /// capabilities/default.json); this command is the belt-and-braces route if
 /// the plugin API is denied or absent. Only opens paths that exist.
@@ -613,10 +613,7 @@ fn open_path(path: String) -> Result<String, String> {
     if !p.exists() {
         return Err(format!("not found: {path}"));
     }
-    std::process::Command::new("xdg-open")
-        .arg(&path)
-        .spawn()
-        .map_err(|e| format!("xdg-open failed for {path}: {e}"))?;
+    open_with_system(&path)?;
     Ok(path)
 }
 
@@ -816,9 +813,10 @@ fn open_external(url: String) -> Result<String, String> {
     Ok(url)
 }
 
-/// "Open with the default handler" on each desktop platform.
+/// "Open with the default handler" on each desktop platform — links and
+/// files alike, so GET MORE and the SETTINGS link-outs work off Linux too.
 #[cfg(target_os = "macos")]
-fn open_with_system(target: &str) -> Result<(), String> {
+pub(crate) fn open_with_system(target: &str) -> Result<(), String> {
     std::process::Command::new("open")
         .arg(target)
         .spawn()
@@ -827,7 +825,7 @@ fn open_with_system(target: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn open_with_system(target: &str) -> Result<(), String> {
+pub(crate) fn open_with_system(target: &str) -> Result<(), String> {
     std::process::Command::new("cmd")
         .args(["/C", "start", "", target])
         .spawn()
@@ -836,7 +834,7 @@ fn open_with_system(target: &str) -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn open_with_system(target: &str) -> Result<(), String> {
+pub(crate) fn open_with_system(target: &str) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(target)
         .spawn()

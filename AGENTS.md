@@ -219,11 +219,15 @@ Rules of the road:
   resumes. Nothing is ever deleted.
 - **`--ollama` creates the house tag** (`glm-4.7-flash:32k`,
   `glm-4.7-flash-abl:32k`) from the pulled model plus the catalog's
-  TEMPLATE/PARAMETER lines. SHELF builds every adapter on `glm-4.7-flash:32k`
-  (`shelf.rs`, `OLLAMA_BASE_TAG`); a fresh machine has no such tag, so nothing
-  on the shelf can run until it exists. **An existing house tag is left
-  alone** — every adapter is built `FROM` it, so repointing it is not
-  something a download does on its own; `--replace-tag` says to.
+  TEMPLATE/PARAMETER lines. SHELF builds each adapter on **the base it was
+  trained on** (`shelf.rs`, `TrainedBase`), read from the adapter's own
+  `adapter_config.json`, Modelfile or README. A fresh machine has no house
+  tags: MODELS → INSTALL lands a base under its `hf.co/…` or library name and
+  GET MORE then makes the house tag from it itself, with the same lines the
+  catalog holds; `get_models.py … --ollama` is the terminal equivalent.
+  **An existing house tag is left alone** — every adapter is built `FROM`
+  it, so repointing it is not something a download does on its own;
+  `--replace-tag` says to.
 - **The `bf16` variants are the training bases.** They land in the engine
   layout above (`$TULPA_WEIGHTS_HOME/models/<name>`), or where `--dest` or
   `TULPA_MODELS_DIR` points.

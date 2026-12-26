@@ -6,6 +6,18 @@
 
 ## Unreleased
 
+- **The app makes its base tags itself.** MODELS installs a base under the
+  name it pulls it by (`hf.co/…`), and GET MORE then refused to install a
+  character because the house tag it expects (`glm-4.7-flash-abl:32k`) did
+  not exist. The catalog ships inside the app now: an install makes the house
+  tag from a base that is already there, with the catalog's own lines, and a
+  fresh machine needs only Ollama and the app to run Stolas or Diogenes — on
+  any of the three systems. With no form of the base installed it still
+  refuses, naming both ways to get it. The macOS and Windows builds identify
+  as `ai.goetica.tulpastudio` instead of `com.fivelidz.tulpa`; the Linux
+  build keeps its original identifier, because moving it would orphan every
+  saved setting. GET MORE's "open HF page" uses the system opener on every
+  platform.
 - **Memory numbers on macOS and Windows.** The MEMORY panel, the status line
   and the MODELS host line read `/proc`, so they showed nothing off Linux.
   One `system_memory()` answers on all three — `/proc/meminfo`, sysctl,
