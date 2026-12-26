@@ -830,9 +830,38 @@ pub fn hf_job_status(job: String) -> Result<JobStatus, String> {
     Ok(job_status_inner(&job))
 }
 
+/// The detached job scripts need a POSIX shell with `setsid` and `nohup`.
+/// Checked before a job is written, so a system without them is told at the
+/// button — the spawn answered "success" there either way, and the job simply
+/// never started.
+const JOB_NEEDS_SHELL: &str = "this job runs as a shell script and needs bash, setsid and nohup, which this system does not have. Character adapters already in GGUF form still install with INSTALL, and from a terminal: python3 scripts/get_models.py install <id> --ollama (README → Getting models)";
+
+fn job_shell_ready() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Err(JOB_NEEDS_SHELL.into())
+    }
+    #[cfg(not(windows))]
+    {
+        let ready = Command::new("bash")
+            .args(["-c", "command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        if ready {
+            Ok(())
+        } else {
+            Err(JOB_NEEDS_SHELL.into())
+        }
+    }
+}
+
 /// Write the job script + spawn it detached. Returns the script path so the
 /// UI (and tests) can see exactly what will run.
 pub(crate) fn spawn_job_script(job: &str, script: &str) -> Result<String, String> {
+    job_shell_ready()?;
     if !valid_slug(job) {
         return Err(format!("bad job name {job:?}"));
     }
@@ -915,29 +944,73 @@ pub fn hf_download(repo: String, short: Option<String>) -> Result<serde_json::Va
         ));
     }
     let log = hf_path("logs/hf_library.log");
-    let cmd = format!(
-        "setsid nohup {} download {} --local-dir {} >> {} 2>&1 &",
-        hf.display(),
-        repo,
-        dest.display(),
-        log.display()
-    );
-    let st = Command::new("bash")
+    // Linux keeps the proven setsid/nohup launch. Elsewhere — macOS has no
+    // setsid, Windows no bash — the downloader is started directly: same
+    // arguments, same working directory, same log.
+    #[cfg(target_os = "linux")]
+    let launched = Command::new("bash")
         .arg("-c")
-        .arg(&cmd)
+        .arg(format!(
+            "setsid nohup {} download {} --local-dir {} >> {} 2>&1 &",
+            hf.display(),
+            repo,
+            dest.display(),
+            log.display()
+        ))
         .current_dir(hf_base())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|e| format!("spawn failed: {e}"))?;
-    if !st.success() {
-        return Err(format!("download spawn returned {:?}", st.code()));
-    }
+        .map_err(|e| format!("spawn failed: {e}"))
+        .and_then(|st| {
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("download spawn returned {:?}", st.code()))
+            }
+        });
+    #[cfg(not(target_os = "linux"))]
+    let launched = spawn_detached(
+        &hf,
+        &["download", repo.as_str(), "--local-dir", &dest.display().to_string()],
+        &log,
+    );
+    launched?;
     Ok(serde_json::json!({
         "queued": true, "short": short, "repo": repo,
         "dest": dest.display().to_string(),
         "note": "detached — status appears in LOCAL LIBRARY (downloading → downloaded)"
     }))
+}
+
+/// Start `program` with `args` detached, its output appended to `log`. No
+/// shell in between, so it runs wherever the program does. A thread waits for
+/// the child, so nothing lingers as a zombie.
+#[cfg(not(target_os = "linux"))]
+fn spawn_detached(program: &Path, args: &[&str], log: &Path) -> Result<(), String> {
+    if let Some(parent) = log.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("cannot open {} for errors: {e}", log.display()))?;
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(hf_base())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,9 +1086,11 @@ echo "done: $TAG"
     }))
 }
 
-/// LoRA-in-GGUF adapter — NO conversion, just
-/// Modelfile + create. Detached like the rest so the UI is uniform.
-#[tauri::command]
+/// LoRA-in-GGUF adapter — NO conversion, just Modelfile + create. Runs in
+/// the foreground on a worker thread (it takes seconds) and writes the same
+/// status file a detached job would, so the UI's poll reads it as usual. No
+/// shell anywhere in it: it works wherever `ollama` does.
+#[tauri::command(async)]
 pub fn hf_install_gguf(short: String) -> Result<serde_json::Value, String> {
     if !valid_slug(&short) {
         return Err(format!("bad library name {short:?}"));
@@ -1034,39 +1109,47 @@ pub fn hf_install_gguf(short: String) -> Result<serde_json::Value, String> {
     let base = trained_base(&dir, &short);
     require_base_tag(base)?;
     let tag = format!("{}{}", base.prefix(), tag_name_for_short(&short));
-    let script = install_gguf_script(&short, &gguf, &tag, base);
-    let sh = spawn_job_script(&short, &script)?;
+    let mf = hf_path(&format!("Modelfile.tulpa_{short}"));
+    std::fs::write(&mf, adapter_modelfile(base.base_tag(), &gguf))
+        .map_err(|e| format!("cannot write {}: {e}", mf.display()))?;
+    write_job_status(&short, "running");
+    let mut cmd = Command::new("ollama");
+    cmd.args(["create", &tag, "-f"]).arg(&mf).current_dir(hf_base());
+    match run_with_deadline(cmd, 180) {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let reason = format!(
+                "ollama create failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            write_job_status(&short, &format!("failed:{reason}"));
+            return Err(reason);
+        }
+        Err(e) => {
+            write_job_status(&short, &format!("failed:{e}"));
+            return Err(e);
+        }
+    }
+    write_job_status(&short, &format!("ok:{tag}"));
     Ok(serde_json::json!({
-        "started": true, "job": short, "tag": tag, "script": sh,
+        "started": true, "job": short, "tag": tag, "modelfile": mf.display().to_string(),
         "gguf": gguf.display().to_string(),
         "base_tag": base.base_tag(),
-        "note": format!(
-            "gguf adapter → ollama tag on {}, no conversion (detached; seconds)",
-            base.noun()
-        )
+        "note": format!("gguf adapter → ollama tag on {}, no conversion", base.noun())
     }))
 }
 
-/// The gguf-adapter job: one Modelfile line and a create. On its own so a
-/// test can read exactly what will be written.
-fn install_gguf_script(job: &str, gguf: &Path, tag: &str, base: TrainedBase) -> String {
-    format!(
-        r#"{header}
-GGUF="{gguf}"
-TAG="{tag}"
+/// The Modelfile an adapter install writes: the house base, then the adapter.
+fn adapter_modelfile(base_tag: &str, adapter: &Path) -> String {
+    format!("FROM {base_tag}\nADAPTER {}\n", adapter.display())
+}
 
-printf 'FROM {base_tag}\nADAPTER %s\n' "$GGUF" > "$BASE/Modelfile.tulpa_$JOB"
-ollama create "$TAG" -f "$BASE/Modelfile.tulpa_$JOB" >> "$JOBS/$JOB.log" 2>&1 \
-  || fail "ollama create failed (adapter gguf rejected?)"
-
-echo "ok:$TAG" > "$JOBS/$JOB.status"
-echo "done: $TAG"
-"#,
-        header = job_script_header(job),
-        gguf = gguf.display(),
-        tag = tag,
-        base_tag = base.base_tag(),
-    )
+/// One line in a job's status file — the contract the detached scripts write
+/// too, so the UI's poll reads either the same way.
+fn write_job_status(job: &str, line: &str) {
+    let dir = hf_path(JOBS_DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(format!("{job}.status")), format!("{line}\n"));
 }
 
 /// full-merge GGUF → its own full-model tag (ollama create FROM the file).
@@ -1819,20 +1902,134 @@ mod tests {
         assert_eq!(compat_for("Qalarc/tulpa-stolas-GLM-4.7-Flash-abl").0, "ok");
     }
 
+    /// The Modelfile an adapter install writes, for the published Stolas pack
+    /// as the app reads it.
     #[test]
     fn an_install_writes_the_base_it_was_trained_on() {
-        // the published Stolas pack, as the app would install it
         let base = trained_base(Path::new("/nonexistent"), "lora-stolas");
         assert_eq!(base, TrainedBase::Abl);
         let tag = format!("{}{}", base.prefix(), tag_name_for_short("lora-stolas"));
-        let s = install_gguf_script("lora-stolas", Path::new("/w/hf_library/lora-stolas/stolas_t3_abl.gguf"), &tag, base);
-        assert!(s.contains("TAG=\"glm-4.7-flash-abl:stolas\""), "{s}");
-        assert!(s.contains("printf 'FROM glm-4.7-flash-abl:32k\\nADAPTER %s\\n' \"$GGUF\""), "{s}");
-        assert!(s.contains("ok:$TAG"));
-        assert!(!s.contains("glm-4.7-flash:32k"), "the stock base must not appear:\n{s}");
+        let m = adapter_modelfile(base.base_tag(), Path::new("/w/hf_library/lora-stolas/stolas_t3_abl.gguf"));
+        assert_eq!(tag, "glm-4.7-flash-abl:stolas");
+        assert_eq!(
+            m,
+            "FROM glm-4.7-flash-abl:32k\nADAPTER /w/hf_library/lora-stolas/stolas_t3_abl.gguf\n"
+        );
         // and a stock-trained adapter still lands on the stock base
-        let s = install_gguf_script("lora-claudie-gguf", Path::new("/w/x.gguf"), "glm-4.7-flash:claudie", TrainedBase::Stock);
-        assert!(s.contains("printf 'FROM glm-4.7-flash:32k\\nADAPTER %s\\n' \"$GGUF\""), "{s}");
+        let m = adapter_modelfile(TrainedBase::Stock.base_tag(), Path::new("/w/x.gguf"));
+        assert!(m.starts_with("FROM glm-4.7-flash:32k\n"));
+    }
+
+    /// End to end against a stand-in `ollama`: a downloaded GGUF pack whose
+    /// Modelfile names the abliterated base installs on that base, under that
+    /// base's prefix, with the right Modelfile handed to `ollama create`; and
+    /// the install refuses, naming the fix, while that base is not installed.
+    #[cfg(unix)]
+    #[test]
+    fn gguf_install_runs_against_a_stand_in_ollama() {
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::paths::tests::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let tmp = std::env::temp_dir().join(format!("tulpa_e2e_install_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pack = tmp.join("models/hf_library/lora-fake");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("fake_t3_abl.gguf"), "x".repeat(2048)).unwrap();
+        std::fs::write(
+            pack.join("Modelfile"),
+            "# a Tulpa Studio character pack.\nFROM hf.co/x/Huihui-GLM-4.7-Flash-abliterated-GGUF:Q4_K_M\nADAPTER ./fake_t3_abl.gguf\n",
+        )
+        .unwrap();
+
+        // the stand-in: `show` succeeds for the one base named in base_present;
+        // `create` records its arguments and copies the Modelfile it was given
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let stand_in = bin.join("ollama");
+        std::fs::write(
+            &stand_in,
+            format!(
+                r#"#!/bin/sh
+echo "$*" >> "{calls}"
+case "$1" in
+  show) if [ "$2" = "$(cat "{present}" 2>&1)" ]; then exit 0; fi; echo "Error: model not found" >&2; exit 1 ;;
+  create) shift; while [ $# -gt 0 ]; do if [ "$1" = "-f" ]; then cp "$2" "{copy}"; fi; shift; done; exit 0 ;;
+esac
+exit 0
+"#,
+                calls = tmp.join("calls").display(),
+                present = tmp.join("base_present").display(),
+                copy = tmp.join("modelfile_given").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // point the app at the stand-in and the throwaway workspace — and put
+        // everything back whatever happens
+        struct Restore(Option<OsString>, Option<OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(p) => std::env::set_var("PATH", p),
+                    None => std::env::remove_var("PATH"),
+                }
+                match &self.1 {
+                    Some(p) => std::env::set_var("TULPA_WEIGHTS_HOME", p),
+                    None => std::env::remove_var("TULPA_WEIGHTS_HOME"),
+                }
+            }
+        }
+        let _restore = Restore(std::env::var_os("PATH"), std::env::var_os("TULPA_WEIGHTS_HOME"));
+        let mut path = vec![bin.clone()];
+        path.extend(std::env::split_paths(&_restore.0.as_deref().unwrap_or_default()));
+        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+        std::env::set_var("TULPA_WEIGHTS_HOME", &tmp);
+
+        // the base is not in (stand-in) Ollama: refused, with the way out
+        std::fs::write(tmp.join("base_present"), "glm-4.7-flash:32k").unwrap();
+        let err = hf_install_gguf("lora-fake".into()).unwrap_err();
+        assert!(err.contains("glm-4.7-flash-abl:32k is not in Ollama"), "{err}");
+        assert!(err.contains("get_models.py install glm-4.7-flash-abliterated --ollama"), "{err}");
+        assert!(!tmp.join("Modelfile.tulpa_lora-fake").exists(), "nothing written on refusal");
+
+        // the base is there: installed on it, under its prefix
+        std::fs::write(tmp.join("base_present"), "glm-4.7-flash-abl:32k").unwrap();
+        let v = hf_install_gguf("lora-fake".into()).expect("install");
+        assert_eq!(v["tag"], "glm-4.7-flash-abl:fake");
+        assert_eq!(v["base_tag"], "glm-4.7-flash-abl:32k");
+        let written = std::fs::read_to_string(tmp.join("Modelfile.tulpa_lora-fake")).unwrap();
+        assert_eq!(
+            written,
+            format!("FROM glm-4.7-flash-abl:32k\nADAPTER {}\n", pack.join("fake_t3_abl.gguf").display())
+        );
+        // ollama create was given exactly that file
+        let given = std::fs::read_to_string(tmp.join("modelfile_given")).unwrap();
+        assert_eq!(given, written);
+        let calls = std::fs::read_to_string(tmp.join("calls")).unwrap();
+        assert!(calls.contains(&format!("create glm-4.7-flash-abl:fake -f {}", tmp.join("Modelfile.tulpa_lora-fake").display())), "{calls}");
+        assert!(calls.contains("show glm-4.7-flash-abl:32k"), "{calls}");
+        // and the UI's poll reads the outcome the usual way
+        let st = job_status_inner("lora-fake");
+        assert_eq!((st.state.as_str(), st.tag.as_str()), ("ok", "glm-4.7-flash-abl:fake"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The job scripts' shell check answers before anything is written:
+    /// ready on Linux, and the way out named on macOS (no setsid) and
+    /// Windows (no bash). It touches no workspace.
+    #[test]
+    fn job_scripts_check_their_shell_first() {
+        let r = job_shell_ready();
+        if cfg!(target_os = "linux") {
+            r.expect("Linux has bash, setsid and nohup");
+        } else {
+            let err = r.expect_err("this system lacks the job shell");
+            assert!(err.contains("needs bash, setsid and nohup"), "{err}");
+            assert!(err.contains("get_models.py install"), "{err}");
+        }
     }
 
     #[test]

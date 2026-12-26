@@ -301,6 +301,15 @@ pub fn foundry_train_impl(
         }));
     }
 
+    // The pipeline is a Linux shell script (bash, flock, /proc). Elsewhere it
+    // is said here, rather than failing somewhere inside a shell that is not
+    // there — or worse, inside a WSL bash that is.
+    if cfg!(not(target_os = "linux")) {
+        return Err(
+            "local training is a Linux pipeline (bash, flock, /proc) and does not run on this system. Train in the cloud instead: RAISE → TRAIN".into(),
+        );
+    }
+
     if !pipeline.exists() {
         return Err(format!(
             "pipeline script missing: {} (expected from the glm_47 project)",

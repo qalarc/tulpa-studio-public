@@ -6,6 +6,19 @@
 
 ## Unreleased
 
+- **Memory numbers on macOS and Windows.** The MEMORY panel, the status line
+  and the MODELS host line read `/proc`, so they showed nothing off Linux.
+  One `system_memory()` answers on all three — `/proc/meminfo`, sysctl,
+  `GlobalMemoryStatusEx` — and the CPU name follows the same way. The
+  trainer controls say that local training does not run off Linux.
+- **GET MORE works without a shell where it can.** The GGUF-adapter install
+  runs `ollama create` directly instead of through a detached script, and
+  the downloader is started directly off Linux, so both work on macOS and
+  Windows. The jobs that do need `bash`, `setsid` and `nohup` — PEFT
+  conversion, full-merge tags, the weighted blend — check for them first:
+  on a system without, the spawn used to answer success and the job simply
+  never started. Local training says the same on those systems. A test now
+  drives the install end to end against a stand-in `ollama`.
 - **Windows and macOS build.** `home()` falls back to `$USERPROFILE`, so the
   app has a home directory on Windows — every per-user default and the RunPod
   key file hang off it. The tests that read `/proc` or a unix permission now

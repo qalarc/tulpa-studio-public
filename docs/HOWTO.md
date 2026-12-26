@@ -56,14 +56,18 @@ background downloader keeps landing):
     progress and the checklist refreshes on success. Failures land inline in
     red — no half-created tags.
   - **gguf LoRAs → [ INSTALL ]** — already-converted adapters (a LoRA
-    packaged as gguf): no conversion, just the Modelfile + create. Seconds.
-    (Beware: some repos *named* "-LoRA-GGUF" actually ship full merged
-    models — the scan sizes the largest gguf and sends anything >5 GB to
-    CREATE TAG instead.)
+    packaged as gguf): no conversion, just the Modelfile + create. Runs in
+    the foreground (seconds) and needs no shell, so it works on macOS and
+    Windows too, wherever `ollama` does. (Beware: some repos *named*
+    "-LoRA-GGUF" actually ship full merged models — the scan sizes the
+    largest gguf and sends anything >5 GB to CREATE TAG instead.)
   - **full merges (>5 GB) → [ CREATE TAG ]** — whole uncensored/distill
     models. This tags them as their **own full model** (`FROM` the gguf
     directly — *full model, separate base*; it is NOT stacked on your base).
     They appear in the checklist + BENCH picker like any tag.
+  - CREATE TAG and CONVERT & INSTALL run as detached shell scripts (`bash`,
+    `setsid`, `nohup`): Linux. On a system without them the button says so
+    and points at `get_models.py`.
 - New tags land in the SHELF checklist + BENCH picker automatically (both
   scan `/api/tags`) — compare them with the grid like anything else.
 

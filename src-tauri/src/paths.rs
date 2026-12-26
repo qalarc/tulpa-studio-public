@@ -143,13 +143,18 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Tests that change the process environment hold this for their run: the
+    /// environment is process-global and the tests run in parallel.
+    pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     // Env vars are process-global and tests run in parallel, so every
     // env-touching assertion lives in this ONE test, restoring as it goes.
     #[test]
     fn resolution_env_override_then_home_relative_defaults() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 1. an explicit env var always wins
         std::env::set_var("TULPA_WEIGHTS_HOME", "/tmp/tulpa_paths_test_weights");
         assert_eq!(weights_home(), PathBuf::from("/tmp/tulpa_paths_test_weights"));
