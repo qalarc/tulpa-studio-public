@@ -14,6 +14,17 @@
   while another test holds them open. CI builds an unsigned `.dmg` (Apple
   Silicon) and an NSIS `.exe` (x64) from the `cross-platform` branch. Neither
   has been run on a real machine, and neither is released.
+- **An adapter is installed on the base it was trained on.** GET MORE used to
+  stack every adapter on the stock base (`glm-4.7-flash:32k`). Stolas and
+  Diogenes were trained on the abliterated one, so the app now reads the base
+  from the adapter itself — `adapter_config.json`, the repo's Modelfile, the
+  README's `base_model:` line — and writes `FROM glm-4.7-flash-abl:32k` for
+  them. Their tags take that base's prefix (`glm-4.7-flash-abl:stolas`), the
+  same name the catalog installer creates, and the two published packs are in
+  the app's manifest. An install whose base is not in Ollama refuses up front
+  and names the `get_models.py install` line that fetches it. A blend needs
+  adapters from one base and says so. Also: one test read the engine
+  workspace while another rewrote it, and failed when the two overlapped.
 - **Three fixes.** Scene images work against a Local Media Studio that
   answers with `job_id` (the app read only `id` or `job.id`). The FOUNDRY tail
   and the cloud-run progress read a generic train log (`logs/train.log`, else

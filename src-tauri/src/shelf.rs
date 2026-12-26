@@ -73,8 +73,11 @@ const VENV_PYTHON: &str = "venv/bin/python";
 const CONVERT_LORA: &str = "tools/llama.cpp/convert_lora_to_gguf.py";
 const BLEND_MERGE: &str = "tools/tulpa_blend_merge.py";
 const BASE_MODEL_DIR: &str = "models/glm-4.7-flash"; // local HF-format base (foundry yaml path)
+const BASE_MODEL_DIR_ABL: &str = "models/glm-4.7-flash-abl"; // the same, abliterated
 const OLLAMA_BASE_TAG: &str = "glm-4.7-flash:32k";
+const OLLAMA_BASE_TAG_ABL: &str = "glm-4.7-flash-abl:32k";
 const OLLAMA_PREFIX: &str = "glm-4.7-flash:";
+const OLLAMA_PREFIX_ABL: &str = "glm-4.7-flash-abl:";
 
 /// The Tulpa engine workspace every path below is relative to — resolved at
 /// runtime (`TULPA_WEIGHTS_HOME`), never a baked-in machine path.
@@ -104,6 +107,8 @@ pub(crate) fn hf_path(rel: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 const MANIFEST: &[(&str, &str)] = &[
+    ("Qalarc/tulpa-stolas-GLM-4.7-Flash-abl", "lora-stolas"),
+    ("Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl", "lora-diogenes"),
     ("taozi555/rp-glm-4.7-flash-lora", "lora-rp"),
     ("claudieshannon/GLM-4.7-Flash-Claudie-LoRA", "lora-claudie"),
     ("claudieshannon/GLM-4.7-Flash-Claudie-LoRA-v2-epoch3", "lora-claudie-v2"),
@@ -176,7 +181,8 @@ fn short_from_repo(repo: &str) -> String {
 
 /// Friendly ollama tag for a library short: strips the lora-/merge- prefix
 /// noise and a -gguf suffix ("lora-claudie-gguf" → "claudie",
-/// "merge-abliterated" → "abliterated", "lora-sft-generic" → "sft-generic").
+/// "merge-abliterated" → "abliterated", "lora-sft-generic" → "sft-generic"),
+/// and the base's own words, which the tag's prefix already names.
 /// Never returns "" and never collides with the base tags 32k/latest.
 pub fn tag_name_for_short(short: &str) -> String {
     let mut s = short.to_lowercase();
@@ -200,11 +206,195 @@ pub fn tag_name_for_short(short: &str) -> String {
             dash = true;
         }
     }
-    let clean = clean.trim_matches('-').to_string();
+    // the base is the tag's PREFIX — a short derived from an unknown repo
+    // ("tulpa-stolas-glm-4-7-flash-abl") need not repeat it
+    let named = strip_base_words(&clean);
+    let clean = named.trim_matches('-').to_string();
     if clean.is_empty() || clean == "32k" || clean == "latest" {
         short.to_string()
     } else {
         clean
+    }
+}
+
+/// Drop `glm-4-7-flash` / `glm-47-flash` / `glm4-7-flash` wherever it runs in
+/// a dash-separated name. A name that is ONLY that is returned unchanged.
+fn strip_base_words(s: &str) -> String {
+    const RUNS: [&[&str]; 3] = [&["glm", "4", "7", "flash"], &["glm", "47", "flash"], &["glm4", "7", "flash"]];
+    let words: Vec<&str> = s.split('-').collect();
+    let mut keep = vec![true; words.len()];
+    for run in RUNS {
+        if words.len() > run.len() {
+            for i in 0..=(words.len() - run.len()) {
+                if words[i..i + run.len()] == *run {
+                    for k in &mut keep[i..i + run.len()] {
+                        *k = false;
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<&str> = words.iter().zip(&keep).filter(|(_, k)| **k).map(|(w, _)| *w).collect();
+    if out.is_empty() {
+        s.to_string()
+    } else {
+        out.join("-")
+    }
+}
+
+/// Which GLM-4.7-Flash base an adapter was trained on. Stacked on the other
+/// one it runs neither as trained nor as tested — so every install and blend
+/// reads the base from the adapter itself instead of assuming one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrainedBase {
+    Stock,
+    Abl,
+}
+
+impl TrainedBase {
+    /// The house base tag an install writes after `FROM`.
+    pub fn base_tag(self) -> &'static str {
+        match self {
+            Self::Stock => OLLAMA_BASE_TAG,
+            Self::Abl => OLLAMA_BASE_TAG_ABL,
+        }
+    }
+
+    /// The prefix of the adapter tags created on this base.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Stock => OLLAMA_PREFIX,
+            Self::Abl => OLLAMA_PREFIX_ABL,
+        }
+    }
+
+    /// The catalog id of the base, for the "install this first" message.
+    fn catalog_id(self) -> &'static str {
+        match self {
+            Self::Stock => "glm-4.7-flash",
+            Self::Abl => "glm-4.7-flash-abliterated",
+        }
+    }
+
+    /// The local HF-format base a weighted merge (Path B) loads.
+    fn training_dir(self) -> &'static str {
+        match self {
+            Self::Stock => BASE_MODEL_DIR,
+            Self::Abl => BASE_MODEL_DIR_ABL,
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Stock => "the stock base",
+            Self::Abl => "the abliterated base",
+        }
+    }
+}
+
+/// Read a model name the way the tag scheme writes one: a word beginning
+/// `abl` — but not `able…` or `ablation…` — (`-abl`, `abliterated`) is the
+/// abliterated base; anything else is the stock base.
+pub fn trained_base_of(model: &str) -> TrainedBase {
+    let abl = model
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w.starts_with("abl") && !w.starts_with("able") && !w.starts_with("abla"));
+    if abl {
+        TrainedBase::Abl
+    } else {
+        TrainedBase::Stock
+    }
+}
+
+/// The base an adapter in the library was trained on, from the first of
+/// these that says: adapter_config.json (`base_model_name_or_path`), the
+/// repo's own Modelfile (`FROM …`), the README's `base_model:` line, the
+/// curated manifest's repo id, the library short. Silence means the stock
+/// base — the one every adapter was assumed to use before.
+pub fn trained_base(dir: &Path, short: &str) -> TrainedBase {
+    if let Some(v) = std::fs::read_to_string(dir.join("adapter_config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    {
+        if let Some(b) = v.get("base_model_name_or_path").and_then(|b| b.as_str()) {
+            return trained_base_of(b);
+        }
+    }
+    for name in ["Modelfile", "modelfile"] {
+        if let Some(b) = std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.trim().strip_prefix("FROM "))
+                    .map(str::to_string)
+            })
+        {
+            return trained_base_of(&b);
+        }
+    }
+    if let Some(b) = std::fs::read_to_string(dir.join("README.md"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.trim().strip_prefix("base_model:"))
+                .map(|s| s.trim().to_string())
+        })
+    {
+        return trained_base_of(&b);
+    }
+    let repo = MANIFEST.iter().find(|(_, s)| *s == short).map(|(r, _)| *r).unwrap_or(short);
+    trained_base_of(repo)
+}
+
+/// A house adapter tag: which base it sits on, and the name after the
+/// prefix. (`glm-4.7-flash-abl:` does not start with `glm-4.7-flash:` — the
+/// dash is not a colon — so the order cannot confuse the two.)
+fn split_adapter_tag(tag: &str) -> Option<(TrainedBase, &str)> {
+    if let Some(rest) = tag.strip_prefix(OLLAMA_PREFIX_ABL) {
+        return Some((TrainedBase::Abl, rest));
+    }
+    tag.strip_prefix(OLLAMA_PREFIX).map(|rest| (TrainedBase::Stock, rest))
+}
+
+/// What to say when `ollama show <base tag>` did not succeed: Ollama not
+/// running and base not installed read differently, and only one of them is
+/// fixed by installing a model.
+fn base_check_failure(base: TrainedBase, stderr: &str) -> String {
+    let low = stderr.to_lowercase();
+    if low.contains("connect") || low.contains("running") || low.contains("refused") {
+        return format!(
+            "Ollama is not running — start it, then install again (ollama show {} said: {})",
+            base.base_tag(),
+            stderr.trim()
+        );
+    }
+    format!(
+        "{} is not in Ollama, and this adapter was trained on {}. Install that base first (README → Getting models): python3 scripts/get_models.py install {} --ollama",
+        base.base_tag(),
+        base.noun(),
+        base.catalog_id()
+    )
+}
+
+/// Stop an install before it starts when the house base it would be stacked
+/// on is not in Ollama. Without this the job failed a moment later, inside
+/// a log, with nothing to say which base was missing.
+fn require_base_tag(base: TrainedBase) -> Result<(), String> {
+    match Command::new("ollama")
+        .args(["show", base.base_tag()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(base_check_failure(
+            base,
+            &String::from_utf8_lossy(&o.stderr),
+        )),
+        Err(e) => Err(format!(
+            "the ollama command was not found ({e}) — install Ollama, or put it on PATH"
+        )),
     }
 }
 
@@ -285,6 +475,7 @@ pub struct HfLibEntry {
     pub target_modules: usize, // peft only
     pub lora_r: usize,         // peft only
     pub tag: String,           // the tag INSTALL would create
+    pub base_tag: String,      // the house base it would be stacked on ("" for a full merge)
 }
 
 struct DirScan {
@@ -428,6 +619,15 @@ fn classify_library_dir_impl(dir: &Path, short: &str, merge_bytes: u64) -> HfLib
         _ => ("none", ""),
     };
 
+    // an adapter sits on the base it was trained on; a full merge is its own
+    // model and keeps the plain prefix
+    let base = trained_base(dir, short);
+    let (prefix, base_tag) = if matches!(action, "tag-merge" | "none") {
+        (OLLAMA_PREFIX, "")
+    } else {
+        (base.prefix(), base.base_tag())
+    };
+
     HfLibEntry {
         short: short.to_string(),
         kind: kind.into(),
@@ -442,7 +642,8 @@ fn classify_library_dir_impl(dir: &Path, short: &str, merge_bytes: u64) -> HfLib
         action_note: note.into(),
         target_modules: tm,
         lora_r: r as usize,
-        tag: format!("{}{}", OLLAMA_PREFIX, tag_name_for_short(short)),
+        tag: format!("{}{}", prefix, tag_name_for_short(short)),
+        base_tag: base_tag.to_string(),
     }
 }
 
@@ -766,7 +967,10 @@ pub fn hf_install_adapter(short: String) -> Result<serde_json::Value, String> {
     let out = hf_path(&format!("{ADAPTERS_DIR}/{short}.gguf"));
     std::fs::create_dir_all(out.parent().unwrap())
         .map_err(|e| format!("cannot create adapters dir: {e}"))?;
-    let tag = format!("{OLLAMA_PREFIX}{}", tag_name_for_short(&short));
+    // stacked on the base the adapter names — never on an assumed one
+    let base = trained_base(&dir, &short);
+    require_base_tag(base)?;
+    let tag = format!("{}{}", base.prefix(), tag_name_for_short(&short));
 
     let script = format!(
         r#"{header}
@@ -794,14 +998,18 @@ echo "done: $TAG"
         tag = tag,
         tm = tm,
         r = r,
-        base_tag = OLLAMA_BASE_TAG,
+        base_tag = base.base_tag(),
         venv = VENV_PYTHON,
         conv = CONVERT_LORA,
     );
     let sh = spawn_job_script(&short, &script)?;
     Ok(serde_json::json!({
         "started": true, "job": short, "tag": tag, "script": sh,
-        "note": "converting peft → GGUF → ollama tag (detached; poll hf_job_status)"
+        "base_tag": base.base_tag(),
+        "note": format!(
+            "converting peft → GGUF → ollama tag on {} (detached; poll hf_job_status)",
+            base.noun()
+        )
     }))
 }
 
@@ -823,8 +1031,26 @@ pub fn hf_install_gguf(short: String) -> Result<serde_json::Value, String> {
             human_bytes(bytes), MERGE_GGUF_BYTES
         ));
     }
-    let tag = format!("{OLLAMA_PREFIX}{}", tag_name_for_short(&short));
-    let script = format!(
+    let base = trained_base(&dir, &short);
+    require_base_tag(base)?;
+    let tag = format!("{}{}", base.prefix(), tag_name_for_short(&short));
+    let script = install_gguf_script(&short, &gguf, &tag, base);
+    let sh = spawn_job_script(&short, &script)?;
+    Ok(serde_json::json!({
+        "started": true, "job": short, "tag": tag, "script": sh,
+        "gguf": gguf.display().to_string(),
+        "base_tag": base.base_tag(),
+        "note": format!(
+            "gguf adapter → ollama tag on {}, no conversion (detached; seconds)",
+            base.noun()
+        )
+    }))
+}
+
+/// The gguf-adapter job: one Modelfile line and a create. On its own so a
+/// test can read exactly what will be written.
+fn install_gguf_script(job: &str, gguf: &Path, tag: &str, base: TrainedBase) -> String {
+    format!(
         r#"{header}
 GGUF="{gguf}"
 TAG="{tag}"
@@ -836,17 +1062,11 @@ ollama create "$TAG" -f "$BASE/Modelfile.tulpa_$JOB" >> "$JOBS/$JOB.log" 2>&1 \
 echo "ok:$TAG" > "$JOBS/$JOB.status"
 echo "done: $TAG"
 "#,
-        header = job_script_header(&short),
+        header = job_script_header(job),
         gguf = gguf.display(),
         tag = tag,
-        base_tag = OLLAMA_BASE_TAG,
-    );
-    let sh = spawn_job_script(&short, &script)?;
-    Ok(serde_json::json!({
-        "started": true, "job": short, "tag": tag, "script": sh,
-        "gguf": gguf.display().to_string(),
-        "note": "gguf adapter → ollama tag, no conversion (detached; seconds)"
-    }))
+        base_tag = base.base_tag(),
+    )
 }
 
 /// full-merge GGUF → its own full-model tag (ollama create FROM the file).
@@ -896,14 +1116,13 @@ echo "done: $TAG (full model — separate base, no ADAPTER line)"
 // ▚ BLEND LAB — blend_create
 // ---------------------------------------------------------------------------
 
-/// Resolve a glm-4.7-flash:* tag → its adapter GGUF path via
-/// `ollama show <tag> --modelfile` (ADAPTER lines). Errors for base/full
-/// model tags (they have no adapter layer to stack).
+/// Resolve a house adapter tag (glm-4.7-flash:* or glm-4.7-flash-abl:*) → its
+/// adapter GGUF path via `ollama show <tag> --modelfile` (ADAPTER lines).
+/// Errors for base/full model tags (they have no adapter layer to stack).
 fn adapter_gguf_for_tag(tag: &str) -> Result<PathBuf, String> {
-    if !tag.starts_with(OLLAMA_PREFIX) {
-        return Err(format!("{tag}: not a {OLLAMA_PREFIX}* tag"));
-    }
-    let rest = tag.strip_prefix(OLLAMA_PREFIX).unwrap();
+    let Some((_, rest)) = split_adapter_tag(tag) else {
+        return Err(format!("{tag}: not a {OLLAMA_PREFIX}* or {OLLAMA_PREFIX_ABL}* tag"));
+    };
     if rest == "32k" || rest == "latest" {
         return Err(format!("{tag} is the BASE — pick adapter tags"));
     }
@@ -930,7 +1149,7 @@ fn adapter_gguf_for_tag(tag: &str) -> Result<PathBuf, String> {
 /// Map an adapter tag back to its HF-format library dir for Path B
 /// (peft merge needs the original safetensors, not the gguf).
 fn hf_dir_for_tag(tag: &str) -> Option<PathBuf> {
-    let name = tag.strip_prefix(OLLAMA_PREFIX)?;
+    let name = split_adapter_tag(tag)?.1;
     let lib = hf_path(LIB_DIR);
     for cand in [name.to_string(), format!("lora-{name}"), format!("merge-{name}")] {
         let d = lib.join(&cand);
@@ -969,8 +1188,8 @@ fn run_with_deadline(mut cmd: Command, secs: u64) -> Result<std::process::Output
 }
 
 /// Path A modelfile: base + one ADAPTER line per selected tag.
-pub fn blend_modelfile_a(ggufs: &[PathBuf]) -> String {
-    let mut m = format!("FROM {OLLAMA_BASE_TAG}\n");
+pub fn blend_modelfile_a(ggufs: &[PathBuf], base: TrainedBase) -> String {
+    let mut m = format!("FROM {}\n", base.base_tag());
     for g in ggufs {
         m.push_str(&format!("ADAPTER {}\n", g.display()));
     }
@@ -979,7 +1198,7 @@ pub fn blend_modelfile_a(ggufs: &[PathBuf]) -> String {
 
 /// Path B script: peft weighted merge (tools/tulpa_blend_merge.py) → convert
 /// → single-ADAPTER create. Applies the WEIGHTS (Path A cannot).
-pub fn blend_script_b(job: &str, tag: &str, parts: &[(PathBuf, f64)]) -> String {
+pub fn blend_script_b(job: &str, tag: &str, parts: &[(PathBuf, f64)], base: TrainedBase) -> String {
     let mut adapters = String::new();
     for (dir, w) in parts {
         adapters.push_str(&format!(" --adapter \"{}\",{}", dir.display(), w));
@@ -996,7 +1215,7 @@ TAG="{tag}"
 PYTHONNOUSERSITE=1 "$BASE/{venv}" "$BASE/{blend_tool}" \
   --base "$BASE/{base_dir}"{adapters} \
   --out "$MERGED" >> "$JOBS/$JOB.log" 2>&1 \
-  || fail "peft weighted merge failed (out of RAM? log has details)"
+  || fail "peft weighted merge failed (out of RAM? is {base_dir} on disk? log has details)"
 
 # 2. merged peft -> GGUF
 PYTHONNOUSERSITE=1 "$BASE/{venv}" "$BASE/{conv}" \
@@ -1016,11 +1235,11 @@ echo "done: $TAG (weighted peft merge — Path B)"
         outgguf = out_gguf.display(),
         tag = tag,
         adapters = adapters,
-        base_tag = OLLAMA_BASE_TAG,
+        base_tag = base.base_tag(),
         venv = VENV_PYTHON,
         conv = CONVERT_LORA,
         blend_tool = BLEND_MERGE,
-        base_dir = BASE_MODEL_DIR,
+        base_dir = base.training_dir(),
     )
 }
 
@@ -1041,10 +1260,20 @@ pub fn blend_validate(tags: &[String], weights: &[f64], name: &str) -> Result<()
         }
     }
     for t in tags {
-        let rest = t.strip_prefix(OLLAMA_PREFIX).unwrap_or("");
+        let Some((_, rest)) = split_adapter_tag(t) else {
+            return Err(format!("{t}: not a {OLLAMA_PREFIX}* or {OLLAMA_PREFIX_ABL}* tag"));
+        };
         if rest.is_empty() || rest == "32k" || rest == "latest" {
             return Err(format!("{t} is the base — blends stack ADAPTER tags only"));
         }
+    }
+    // a blend adds weights: weights trained on different bases do not add up
+    let bases: Vec<TrainedBase> = tags.iter().map(|t| split_adapter_tag(t).unwrap().0).collect();
+    if bases.iter().any(|b| *b != bases[0]) {
+        return Err(
+            "a blend needs adapters trained on the same base — all glm-4.7-flash:* or all glm-4.7-flash-abl:*"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -1075,21 +1304,24 @@ pub fn blend_create(
     name: String,
 ) -> Result<serde_json::Value, String> {
     blend_validate(&tags, &weights, &name)?;
+    // validated: every tag is a house adapter on ONE base
+    let base = split_adapter_tag(&tags[0]).map(|(b, _)| b).unwrap_or(TrainedBase::Stock);
 
     // resolve every tag -> adapter gguf (fails fast + inline for bad picks)
     let mut ggufs = Vec::new();
     for t in &tags {
         ggufs.push(adapter_gguf_for_tag(t)?);
     }
+    require_base_tag(base)?;
     let job = format!("blend-{name}");
-    let tag = format!("{OLLAMA_PREFIX}blend-{name}");
+    let tag = format!("{}blend-{name}", base.prefix());
 
     // ---- PATH A: multi-ADAPTER Modelfile, synchronous (fast — no weights
     // copied). If THIS ollama truly accepts multiple ADAPTER lines, done —
     // but we VERIFY the manifest kept every adapter before claiming it
     // (ollama 0.33.1 keeps only the last one, silently).
     let mf = hf_path(&format!("Modelfile.tulpa_blend_{name}"));
-    std::fs::write(&mf, blend_modelfile_a(&ggufs))
+    std::fs::write(&mf, blend_modelfile_a(&ggufs, base))
         .map_err(|e| format!("cannot write {}: {e}", mf.display()))?;
     let mut cmd = Command::new("ollama");
     cmd.args(["create", &tag, "-f"]).arg(&mf).current_dir(hf_base());
@@ -1137,7 +1369,7 @@ pub fn blend_create(
             missing.join(", ")
         ));
     }
-    let script = blend_script_b(&job, &tag, &parts);
+    let script = blend_script_b(&job, &tag, &parts, base);
     let sh = spawn_job_script(&job, &script)?;
     Ok(serde_json::json!({
         "path": "B", "tag": tag, "job": job, "created": false, "script": sh,
@@ -1391,7 +1623,7 @@ mod tests {
             assert!(valid_slug(&e.short), "bad short {:?}", e.short);
             assert!(["peft", "gguf", "meta"].contains(&e.kind.as_str()));
             assert!(["downloaded", "partial", "downloading", "meta"].contains(&e.status.as_str()));
-            assert!(e.tag.starts_with(OLLAMA_PREFIX));
+            assert!(split_adapter_tag(&e.tag).is_some(), "{:?} is not a house tag", e.tag);
         }
         if let Some(rp) = lib.iter().find(|e| e.short == "lora-rp") {
             assert_eq!(rp.kind, "peft");
@@ -1406,23 +1638,25 @@ mod tests {
 
     #[test]
     fn blend_modelfile_a_stacks_adapters() {
-        let m = blend_modelfile_a(&[
+        let ggufs = [
             PathBuf::from("/x/adapters/rp.gguf"),
             PathBuf::from("/x/adapters/claudie.gguf"),
-        ]);
+        ];
+        let m = blend_modelfile_a(&ggufs, TrainedBase::Stock);
         let lines: Vec<&str> = m.lines().collect();
         assert_eq!(lines[0], "FROM glm-4.7-flash:32k");
         assert_eq!(lines[1], "ADAPTER /x/adapters/rp.gguf");
         assert_eq!(lines[2], "ADAPTER /x/adapters/claudie.gguf");
+        // adapters trained on the abliterated base stack on that base
+        let m = blend_modelfile_a(&ggufs, TrainedBase::Abl);
+        assert!(m.starts_with("FROM glm-4.7-flash-abl:32k\n"));
+        assert_eq!(m.lines().count(), 3);
     }
 
     #[test]
     fn blend_script_b_carries_weights_and_steps() {
-        let s = blend_script_b(
-            "blend-test",
-            "glm-4.7-flash:blend-test",
-            &[(PathBuf::from("/x/lora-a"), 1.0), (PathBuf::from("/x/lora-b"), 0.35)],
-        );
+        let parts = [(PathBuf::from("/x/lora-a"), 1.0), (PathBuf::from("/x/lora-b"), 0.35)];
+        let s = blend_script_b("blend-test", "glm-4.7-flash:blend-test", &parts, TrainedBase::Stock);
         assert!(s.contains("tulpa_blend_merge.py"));
         assert!(s.contains("--adapter \"/x/lora-a\",1"));
         assert!(s.contains("--adapter \"/x/lora-b\",0.35"));
@@ -1430,8 +1664,175 @@ mod tests {
         assert!(s.contains("ADAPTER %s")); // single-ADAPTER modelfile step
         assert!(s.contains("TAG=\"glm-4.7-flash:blend-test\"")); // tag as a shell var
         assert!(s.contains("ok:$TAG")); // success line uses the var
+        assert!(s.contains("--base \"$BASE/models/glm-4.7-flash\""));
+        assert!(s.contains("printf 'FROM glm-4.7-flash:32k\\nADAPTER %s\\n'"));
         // the merge script must NOT signal anything (AGENTS.md)
         assert!(!s.contains("kill") && !s.contains("pkill"));
+
+        // on the abliterated base both the merge and the tag follow it
+        let s = blend_script_b("blend-test", "glm-4.7-flash-abl:blend-test", &parts, TrainedBase::Abl);
+        assert!(s.contains("--base \"$BASE/models/glm-4.7-flash-abl\""));
+        assert!(s.contains("printf 'FROM glm-4.7-flash-abl:32k\\nADAPTER %s\\n'"));
+        assert!(!s.contains("kill") && !s.contains("pkill"));
+    }
+
+    // ---- which base an adapter sits on (v0.4.55) ----
+
+    #[test]
+    fn tag_names_drop_the_base_words() {
+        // an unknown repo's short carries the base's name; the tag prefix
+        // already says it
+        assert_eq!(tag_name_for_short("tulpa-stolas-glm-4-7-flash-abl"), "tulpa-stolas-abl");
+        assert_eq!(tag_name_for_short("glm-4-7-flash-my-tune"), "my-tune");
+        assert_eq!(tag_name_for_short("my-glm-47-flash-tune"), "my-tune");
+        assert_eq!(tag_name_for_short("glm-4-7-flash"), "glm-4-7-flash"); // nothing else to call it
+        assert_eq!(tag_name_for_short("notglm-4-7-flashy"), "notglm-4-7-flashy"); // whole words only
+        // the curated shorts are untouched
+        assert_eq!(tag_name_for_short("lora-stolas"), "stolas");
+        assert_eq!(tag_name_for_short("lora-diogenes"), "diogenes");
+    }
+
+    #[test]
+    fn trained_base_words() {
+        for m in [
+            "Qalarc/tulpa-stolas-GLM-4.7-Flash-abl",
+            "huihui-ai/Huihui-GLM-4.7-Flash-abliterated",
+            "hf.co/mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF:Q4_K_M",
+            "/home/x/models/glm-4.7-flash-abl",
+            "someone/GLM-4.7-Flash-ABL-v2",
+        ] {
+            assert_eq!(trained_base_of(m), TrainedBase::Abl, "{m}");
+        }
+        for m in [
+            "zai-org/GLM-4.7-Flash",
+            "taozi555/rp-glm-4.7-flash-lora",
+            "someone/GLM-4.7-Flash-Reliable-LoRA", // "able…" is not abliterated
+            "x/GLM-4.7-Flash-able",
+            "x/GLM-4.7-Flash-ablation-study",
+            "x/GLM-4.7-Flash-table-lora",
+            "llama-3",
+        ] {
+            assert_eq!(trained_base_of(m), TrainedBase::Stock, "{m}");
+        }
+    }
+
+    #[test]
+    fn trained_base_reads_the_adapter_itself() {
+        let tmp = std::env::temp_dir().join(format!("tulpa_test_base_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let d = tmp.join("pack");
+        std::fs::create_dir_all(&d).unwrap();
+
+        // nothing in the dir: a curated short is read through its repo id,
+        // an unknown one through its own name
+        assert_eq!(trained_base(&d, "lora-stolas"), TrainedBase::Abl);
+        assert_eq!(trained_base(&d, "lora-rp"), TrainedBase::Stock);
+        assert_eq!(trained_base(&d, "tulpa-stolas-glm-4-7-flash-abl"), TrainedBase::Abl);
+        assert_eq!(trained_base(&d, "lora-fake"), TrainedBase::Stock);
+
+        // the published pack shape: Modelfile FROM hf.co/…abliterated… + a README
+        std::fs::write(
+            d.join("Modelfile"),
+            "# Stolas — a Tulpa Studio character.\nFROM hf.co/mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF:Q4_K_M\nADAPTER ./stolas_t3_abl.gguf\n",
+        )
+        .unwrap();
+        assert_eq!(trained_base(&d, "whatever"), TrainedBase::Abl);
+
+        // a README's base_model line alone is enough for a bare .gguf repo
+        std::fs::remove_file(d.join("Modelfile")).unwrap();
+        std::fs::write(d.join("README.md"), "---\nlicense: mit\nbase_model: huihui-ai/Huihui-GLM-4.7-Flash-abliterated\n---\n# x\n").unwrap();
+        assert_eq!(trained_base(&d, "whatever"), TrainedBase::Abl);
+
+        // a peft dir wins: its adapter_config.json is the training record
+        std::fs::write(
+            d.join("adapter_config.json"),
+            r#"{"base_model_name_or_path":"zai-org/GLM-4.7-Flash","r":16,"target_modules":["q_proj"]}"#,
+        )
+        .unwrap();
+        assert_eq!(trained_base(&d, "lora-stolas"), TrainedBase::Stock);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn adapter_tags_split_on_their_prefix() {
+        assert_eq!(split_adapter_tag("glm-4.7-flash-abl:stolas"), Some((TrainedBase::Abl, "stolas")));
+        assert_eq!(split_adapter_tag("glm-4.7-flash:stolas"), Some((TrainedBase::Stock, "stolas")));
+        assert_eq!(split_adapter_tag("glm-4.7-flash-abl:32k"), Some((TrainedBase::Abl, "32k")));
+        // a full merge keeps the plain prefix, whatever it was built from
+        assert_eq!(split_adapter_tag("glm-4.7-flash:abliterated"), Some((TrainedBase::Stock, "abliterated")));
+        assert_eq!(split_adapter_tag("hf.co/a/b:Q4"), None);
+        assert_eq!(split_adapter_tag("llama3:latest"), None);
+        // the published packs install under the same name as the catalog installer
+        assert_eq!(
+            format!("{}{}", TrainedBase::Abl.prefix(), tag_name_for_short("lora-stolas")),
+            "glm-4.7-flash-abl:stolas"
+        );
+        assert_eq!(
+            format!("{}{}", TrainedBase::Abl.prefix(), tag_name_for_short("lora-diogenes")),
+            "glm-4.7-flash-abl:diogenes"
+        );
+    }
+
+    #[test]
+    fn base_check_failure_names_what_to_do() {
+        let missing = base_check_failure(TrainedBase::Abl, "Error: model not found\n");
+        assert!(missing.contains("glm-4.7-flash-abl:32k is not in Ollama"), "{missing}");
+        assert!(missing.contains("abliterated base"), "{missing}");
+        assert!(missing.contains("python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama"), "{missing}");
+        let stock = base_check_failure(TrainedBase::Stock, "Error: model not found");
+        assert!(stock.contains("get_models.py install glm-4.7-flash --ollama"), "{stock}");
+        // a stopped server is not a missing model
+        let down = base_check_failure(TrainedBase::Abl, "Error: could not connect to ollama app, is it running?");
+        assert!(down.starts_with("Ollama is not running"), "{down}");
+        assert!(!down.contains("get_models"), "{down}");
+    }
+
+    #[test]
+    fn blends_refuse_mixed_bases() {
+        let ok = blend_validate(
+            &["glm-4.7-flash-abl:stolas".into(), "glm-4.7-flash-abl:diogenes".into()],
+            &[1.0, 0.5],
+            "house",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let mixed = blend_validate(
+            &["glm-4.7-flash-abl:stolas".into(), "glm-4.7-flash:claudie".into()],
+            &[1.0, 1.0],
+            "mix",
+        );
+        assert!(mixed.unwrap_err().contains("same base"));
+        let foreign = blend_validate(&["llama3:latest".into(), "glm-4.7-flash:rp".into()], &[1.0, 1.0], "x");
+        assert!(foreign.unwrap_err().contains("not a glm-4.7-flash"));
+        let abl_base = blend_validate(
+            &["glm-4.7-flash-abl:32k".into(), "glm-4.7-flash-abl:stolas".into()],
+            &[1.0, 1.0],
+            "x",
+        );
+        assert!(abl_base.unwrap_err().contains("is the base"));
+    }
+
+    #[test]
+    fn the_published_packs_are_in_the_manifest() {
+        // so the app installs them under the same names as the catalog installer
+        assert_eq!(manifest_short("Qalarc/tulpa-stolas-GLM-4.7-Flash-abl"), Some("lora-stolas"));
+        assert_eq!(manifest_short("Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl"), Some("lora-diogenes"));
+        assert_eq!(compat_for("Qalarc/tulpa-stolas-GLM-4.7-Flash-abl").0, "ok");
+    }
+
+    #[test]
+    fn an_install_writes_the_base_it_was_trained_on() {
+        // the published Stolas pack, as the app would install it
+        let base = trained_base(Path::new("/nonexistent"), "lora-stolas");
+        assert_eq!(base, TrainedBase::Abl);
+        let tag = format!("{}{}", base.prefix(), tag_name_for_short("lora-stolas"));
+        let s = install_gguf_script("lora-stolas", Path::new("/w/hf_library/lora-stolas/stolas_t3_abl.gguf"), &tag, base);
+        assert!(s.contains("TAG=\"glm-4.7-flash-abl:stolas\""), "{s}");
+        assert!(s.contains("printf 'FROM glm-4.7-flash-abl:32k\\nADAPTER %s\\n' \"$GGUF\""), "{s}");
+        assert!(s.contains("ok:$TAG"));
+        assert!(!s.contains("glm-4.7-flash:32k"), "the stock base must not appear:\n{s}");
+        // and a stock-trained adapter still lands on the stock base
+        let s = install_gguf_script("lora-claudie-gguf", Path::new("/w/x.gguf"), "glm-4.7-flash:claudie", TrainedBase::Stock);
+        assert!(s.contains("printf 'FROM glm-4.7-flash:32k\\nADAPTER %s\\n' \"$GGUF\""), "{s}");
     }
 
     #[test]

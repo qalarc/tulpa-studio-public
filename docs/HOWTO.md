@@ -42,11 +42,17 @@ background downloader keeps landing):
   GGUF), `meta` (reference repos, weights deliberately skipped).
 - **STATUS** — `downloaded` / `partial` (config landed, weights not yet) /
   `downloading` (dir still growing — newest file younger than 2 min).
-- Actions per row:
+- Actions per row. An adapter is stacked on **the base it was trained on**,
+  read from the adapter itself (`adapter_config.json`, its Modelfile or its
+  README): `glm-4.7-flash:32k` for the stock base, `glm-4.7-flash-abl:32k`
+  for the abliterated one, and the new tag takes that base's prefix. If the
+  base is not in Ollama yet the button refuses and names the
+  `get_models.py install …` line that fetches it.
   - **peft adapters → [ CONVERT & INSTALL ]** — the proven pipeline path:
-    peft → `convert_lora_to_gguf.py` (f16) → Modelfile `FROM glm-4.7-flash:32k`
-    + `ADAPTER` → `ollama create glm-4.7-flash:<name>` (prefix noise stripped:
-    `lora-claudie-gguf` → tag `claudie`). Runs detached; the row shows
+    peft → `convert_lora_to_gguf.py` (f16) → Modelfile `FROM <that base>`
+    + `ADAPTER` → `ollama create <prefix><name>` (prefix noise stripped:
+    `lora-claudie-gguf` → tag `glm-4.7-flash:claudie`; the published Stolas
+    pack → `glm-4.7-flash-abl:stolas`). Runs detached; the row shows
     progress and the checklist refreshes on success. Failures land inline in
     red — no half-created tags.
   - **gguf LoRAs → [ INSTALL ]** — already-converted adapters (a LoRA

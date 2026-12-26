@@ -685,6 +685,10 @@ mod tests {
 
     #[test]
     fn yaml_shape_mirrors_the_engine_config_with_glm4_7_template() {
+        // the engine workspace is read from the environment, which the paths
+        // test rewrites in parallel — so anchor on what it was before the
+        // config was built AND after
+        let before = crate::paths::weights_home().display().to_string();
         let y = build_raise_yaml("my_character", 16, 32, 2, "1.0e-4", 2048);
         assert!(y.contains("dataset: my_character"));
         assert!(y.contains("lora_rank: 16"));
@@ -697,16 +701,23 @@ mod tests {
         assert!(y.contains("finetuning_type: lora"));
         assert!(y.contains("models/glm-4.7-flash"));
         // every path is anchored on the runtime engine workspace
-        let base = crate::paths::weights_home().display().to_string();
-        assert!(y.contains(&format!("model_name_or_path: {base}/models/glm-4.7-flash")), "{y}");
-        assert!(y.contains(&format!("dataset_dir: {base}/datasets/my_character")));
-        assert!(y.contains(&format!("output_dir: {base}/saves/my_character/lora")));
+        let after = crate::paths::weights_home().display().to_string();
+        let anchors = [before.as_str(), after.as_str()];
+        let has = |prefix: &str, tail: &str| {
+            anchors.iter().any(|a| y.contains(&format!("{prefix}{a}{tail}")))
+        };
+        assert!(has("model_name_or_path: ", "/models/glm-4.7-flash"), "{y}");
+        assert!(has("dataset_dir: ", "/datasets/my_character"), "{y}");
+        assert!(has("output_dir: ", "/saves/my_character/lora"), "{y}");
         // every absolute path is anchored on the runtime engine workspace —
         // nothing is baked in at compile time
         for line in y.lines() {
             for token in line.split_whitespace() {
                 if token.starts_with('/') {
-                    assert!(token.starts_with(base.as_str()), "path outside the engine workspace: {token}");
+                    assert!(
+                        anchors.iter().any(|a| token.starts_with(a)),
+                        "path outside the engine workspace: {token}"
+                    );
                 }
             }
         }

@@ -1656,9 +1656,19 @@ const shelfTagChecked = (t) =>
 // just their name ("my-character"); anything else passes through unchanged. The
 // FULL tag always stays in tooltips and in the results table + legend.
 const GLM_BASE_PREFIX = "glm-4.7-flash:";
+// v0.4.55: an adapter trained on the abliterated base lives under that
+// base's prefix, so the label says which base it sits on
+const GLM_ABL_PREFIX = "glm-4.7-flash-abl:";
 const tagIsBase = (t) =>
   t === GLM_BASE_PREFIX + "32k" || t === GLM_BASE_PREFIX + "latest";
 function tagLabel(t) {
+  if (t.startsWith(GLM_ABL_PREFIX)) {
+    const rest = t.slice(GLM_ABL_PREFIX.length);
+    if (rest.startsWith("blend-")) return "⚗ " + rest.slice("blend-".length);
+    return rest === "32k" || rest === "latest"
+      ? "GLM 4.7 ABL BASE · " + rest
+      : "GLM 4.7 ABL · " + rest;
+  }
   if (t.startsWith(GLM_BASE_PREFIX)) {
     const rest = t.slice(GLM_BASE_PREFIX.length);
     // v0.3.4: blend tags carry the ⚗ glyph in every friendly-name surface
@@ -2542,14 +2552,23 @@ let rlLastErr = ""; // v0.4.15: no more silent failures — last chat error surf
  *  weight. "my-character" alone doesn't say it's a GLM LoRA; outputs get the full
  *  provenance: family · base variant · weight name. */
 const GLM_BASE_VARIANTS = ["latest", "32k", "rp"];
+/** v0.4.55: a house tag → which base it sits on and the name after the
+ *  prefix (glm-4.7-flash-abl: is tested first); null for anything else. */
+function splitHouseTag(tag) {
+  if (tag.startsWith(GLM_ABL_PREFIX)) return { abl: true, rest: tag.slice(GLM_ABL_PREFIX.length) };
+  if (tag.startsWith(GLM_BASE_PREFIX)) return { abl: false, rest: tag.slice(GLM_BASE_PREFIX.length) };
+  return null;
+}
 function rlIsWeight(tag) {
-  return tag.startsWith("glm-4.7-flash:") && !GLM_BASE_VARIANTS.includes(tag.slice("glm-4.7-flash:".length));
+  const h = splitHouseTag(tag);
+  return !!h && !GLM_BASE_VARIANTS.includes(h.rest);
 }
 function rlCardLabel(tag) {
-  if (tag.startsWith("glm-4.7-flash:")) {
-    const rest = tag.slice("glm-4.7-flash:".length);
-    if (GLM_BASE_VARIANTS.includes(rest)) return "GLM 4.7 BASE · " + rest;
-    return "GLM 4.7 · ⚕ weight: " + rest; // trained adapter (LoRA/blend)
+  const h = splitHouseTag(tag);
+  if (h) {
+    const family = h.abl ? "GLM 4.7 ABL" : "GLM 4.7";
+    if (GLM_BASE_VARIANTS.includes(h.rest)) return family + " BASE · " + h.rest;
+    return family + " · ⚗ weight: " + h.rest; // trained adapter (LoRA/blend)
   }
   return tagLabel(tag);
 }
@@ -5570,11 +5589,14 @@ function libRowEl(r) {
     run.textContent = "installing…";
     act.appendChild(run);
   } else if (r.action === "convert") {
-    const b = mkMini("CONVERT & INSTALL", `convert peft → GGUF → ${r.tag}`);
+    // v0.4.55: the tooltip names the base the adapter is stacked on
+    const base = r.base_tag ? ` — on ${r.base_tag}` : "";
+    const b = mkMini("CONVERT & INSTALL", `convert peft → GGUF → ${r.tag}${base}`);
     b.addEventListener("click", () => libFire("hf_install_adapter", r.short));
     act.appendChild(b);
   } else if (r.action === "install-gguf") {
-    const b = mkMini("INSTALL", `gguf LoRA → ${r.tag} (no conversion)`);
+    const base = r.base_tag ? ` — on ${r.base_tag}` : "";
+    const b = mkMini("INSTALL", `gguf LoRA → ${r.tag}${base} (no conversion)`);
     b.addEventListener("click", () => libFire("hf_install_gguf", r.short));
     act.appendChild(b);
   } else if (r.action === "tag-merge") {
@@ -5758,10 +5780,17 @@ async function hfDownloadClick(r, btn) {
 
 // ---- BLEND LAB ----
 
-/** adapter tags available for blending: glm* minus base minus blends */
+/** adapter tags available for blending: house tags on either base, minus the
+ *  bases themselves and minus blends (v0.4.55: the abliterated base has its
+ *  own 32k/latest tags and its own blend- names) */
 function blendableTags() {
   return [...new Set(glmTags())]
-    .filter((t) => !tagIsBase(t) && !t.startsWith(GLM_BASE_PREFIX + "blend-"))
+    .filter((t) => {
+      const h = splitHouseTag(t);
+      if (!h) return false;
+      const isBase = tagIsBase(t) || (h.abl && (h.rest === "32k" || h.rest === "latest"));
+      return !isBase && !h.rest.startsWith("blend-");
+    })
     .sort();
 }
 
@@ -6994,11 +7023,11 @@ async function raiseFinalize() {
 // ---------------- step 4 · EVALUATE ----------------
 
 async function refreshGatesStep() {
-  // tag dropdown: glm* tags, base first
+  // tag dropdown: house tags on either base (v0.4.55), base first
   const sel = $("raiseGateTag");
   const prev = sel.value;
   sel.innerHTML = "";
-  const tags = [...new Set(modelTags.filter((t) => t.startsWith(GLM_BASE_PREFIX)))].sort();
+  const tags = [...new Set(modelTags.filter((t) => splitHouseTag(t)))].sort();
   const ordered = tags.filter(tagIsBase).concat(tags.filter((t) => !tagIsBase(t)));
   if (!ordered.length) ordered.push(RAISE_DEFAULT_TAG);
   for (const t of ordered) {
