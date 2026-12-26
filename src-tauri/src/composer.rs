@@ -752,10 +752,51 @@ pub fn composer_synthesize(name: String) -> Result<serde_json::Value, String> {
 mod tests {
     use super::*;
 
-    fn tmp_source(name: &str, body: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("tulpa_composer_test_{name}"));
-        std::fs::write(&p, body).unwrap();
-        p
+    /// A source file for a test, in a directory of its own (removed on drop).
+    /// The tests run in parallel and two of them used to share one file name —
+    /// harmless on Linux, where an open file can be rewritten, refused on
+    /// Windows. The file keeps the name it is given, so the stem and the
+    /// extension stay what the tests assert on.
+    struct TmpSource {
+        dir: PathBuf,
+        file: PathBuf,
+    }
+
+    impl TmpSource {
+        fn new(name: &str, body: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("tulpa_composer_test_{}_{n}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(name);
+            std::fs::write(&file, body).unwrap();
+            Self { dir, file }
+        }
+    }
+
+    impl std::ops::Deref for TmpSource {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.file
+        }
+    }
+
+    impl AsRef<Path> for TmpSource {
+        fn as_ref(&self) -> &Path {
+            &self.file
+        }
+    }
+
+    impl Drop for TmpSource {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir); // test artifacts only
+        }
+    }
+
+    fn tmp_source(name: &str, body: &str) -> TmpSource {
+        TmpSource::new(name, body)
     }
 
     #[test]

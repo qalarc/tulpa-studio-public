@@ -95,9 +95,10 @@ pub fn media_studio_base() -> String {
         .unwrap_or_else(|| "http://127.0.0.1:8931".to_string())
 }
 
-/// The user's home directory.
+/// The user's home directory: `$HOME`, else `$USERPROFILE` (Windows sets no
+/// `HOME`). Every per-user default below hangs off this.
 pub fn home() -> Option<PathBuf> {
-    env_path("HOME")
+    env_path("HOME").or_else(|| env_path("USERPROFILE"))
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -167,7 +168,7 @@ mod tests {
 
         // 2. with nothing set, every default is RELATIVE TO $HOME — never a
         //    literal path baked in at compile time
-        let h = home().expect("HOME is set in the test environment");
+        let h = home().expect("a home directory (HOME, or USERPROFILE on Windows)");
         let w = weights_home();
         assert!(w.starts_with(&h), "{} is not under {}", w.display(), h.display());
         assert!(w.ends_with("glm_47_flash_weights"));
