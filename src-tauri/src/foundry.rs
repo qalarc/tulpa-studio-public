@@ -11,7 +11,7 @@
 //!                         scripts/foundry_pipeline.sh via `setsid nohup`.
 //!                         HONOURS DRY_RUN=1/true: writes the config, returns
 //!                         the exact command it WOULD have run, spawns nothing.
-//!   foundry_tail(n)    -> last N lines of logs/train_alexei.log + parsed
+//!   foundry_tail(n)    -> last N lines of the train log (train_log_path) + parsed
 //!                         loss series for the sparkline.
 //!   foundry_stop()     -> clean stop: SIGINT then SIGTERM to
 //!                         `llamafactory-cli train` ONLY (never broader).
@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const LOCK_FILE: &str = "logs/pipeline.lock";
-const TRAIN_LOG: &str = "logs/train_alexei.log";
 const STOP_PATTERN: &str = "llamafactory-cli train"; // pkill -f target, NOTHING broader
 
 /// Everything here lives under the Tulpa engine workspace (paths.rs).
@@ -364,12 +363,42 @@ pub fn parse_losses(lines: &[String]) -> Vec<f64> {
     out
 }
 
+/// The pipeline's train log: `logs/train.log` when the engine writes it, else
+/// the newest `logs/train_*.log` an older pipeline left. The app never names a
+/// person's file.
+pub(crate) fn train_log_path() -> PathBuf {
+    let logs = base_path("logs");
+    train_log_in(&logs)
+}
+
+fn train_log_in(logs: &std::path::Path) -> PathBuf {
+    let canonical = logs.join("train.log");
+    if canonical.is_file() {
+        return canonical;
+    }
+    let newest = std::fs::read_dir(logs)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("train_") && name.ends_with(".log")
+                })
+                .filter_map(|e| e.metadata().ok()?.modified().ok().map(|t| (t, e.path())))
+                .max_by_key(|(t, _)| *t)
+                .map(|(_, p)| p)
+        })
+        .ok()
+        .flatten();
+    newest.unwrap_or(canonical)
+}
+
 /// Read the last ~96KB of the train log, return the final `n` lines (each
 /// truncated to 400 chars) plus the parsed loss series (last 128 values).
 #[tauri::command]
 pub fn foundry_tail(n: Option<usize>) -> Result<FoundryTail, String> {
     let n = n.unwrap_or(40).clamp(5, 400);
-    let path = base_path(TRAIN_LOG);
+    let path = train_log_path();
     if !path.exists() {
         return Ok(FoundryTail { exists: false, lines: vec![], losses: vec![] });
     }
@@ -571,5 +600,27 @@ mod tests {
         // dependent: a real trainer may legitimately be running).
         assert!(!pgrep_matches("tulpa-definitely-not-a-real-process-xyz"));
         let _ = train_running(); // must answer (bool), never panic
+    }
+
+    #[test]
+    fn the_train_log_is_canonical_else_the_newest_train_file() {
+        let dir = std::env::temp_dir().join(format!("tulpa-train-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // nothing written yet: the canonical path, which does not exist
+        assert_eq!(train_log_in(&dir), dir.join("train.log"));
+        assert!(!train_log_in(&dir).exists());
+        let old = dir.join("train_old.log");
+        let new = dir.join("train_newer.log");
+        std::fs::write(&old, "a").unwrap();
+        std::fs::write(&new, "b").unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000)).unwrap();
+        std::fs::File::options().write(true).open(&new).unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000)).unwrap();
+        assert_eq!(train_log_in(&dir), new);
+        std::fs::write(dir.join("train.log"), "c").unwrap();
+        assert_eq!(train_log_in(&dir), dir.join("train.log"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

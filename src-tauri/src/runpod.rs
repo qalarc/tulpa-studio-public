@@ -57,7 +57,7 @@
 //!                                  VRAM load bars, ETA + spend line
 //!   local_progress()               v0.4.3 PROGRESS for the FOUNDRY local
 //!                                  run — gated on train_running(), tails
-//!                                  logs/train_alexei.log for the same
+//!                                  the train log (foundry::train_log_path) for the same
 //!                                  tqdm shape (stage TRAIN, no spend)
 //!
 //! GATING (defense in depth — the UI mirrors this but Rust is the authority):
@@ -706,8 +706,6 @@ pub fn runner_log_tail(jobs: &Path) -> String {
 
 /// fetch_adapter.py publishes its live snapshot here (workspace-relative).
 pub const CLOUD_PROGRESS_FILE: &str = "logs/cloud_progress.json";
-/// The local trainer's log — the same file the FOUNDRY tail reads.
-pub const LOCAL_TRAIN_LOG: &str = "logs/train_alexei.log";
 /// A snapshot older than this renders as the dim "stage unknown" state
 /// (the engine publishes at 60-120s cadence, so 90s is the honest cutoff).
 pub const PROGRESS_STALE_SECS: u64 = 90;
@@ -1037,7 +1035,7 @@ pub fn local_progress_impl(running: bool, log_text: &str) -> serde_json::Value {
 pub fn local_progress() -> serde_json::Value {
     let running = crate::foundry::train_running();
     let text = if running {
-        read_tail(&weights_path(LOCAL_TRAIN_LOG), 16 * 1024)
+        read_tail(&crate::foundry::train_log_path(), 16 * 1024)
     } else {
         String::new()
     };

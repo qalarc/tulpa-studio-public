@@ -1274,7 +1274,9 @@ async function runScene(manual) {
       body: form.toString(),
     });
     const submitted = JSON.parse(submitBody);
-    const job = submitted.job && submitted.job.id ? submitted.job : submitted;
+    // the media studio answers {id}, {job:{id}} or {job_id}: one shape from here on
+    const submittedJob = submitted.job && submitted.job.id ? submitted.job : submitted;
+    const job = submittedJob && { ...submittedJob, id: submittedJob.id || submittedJob.job_id };
     if (!job || !job.id) throw new Error("no job id in submit response");
     setSceneStatus("queued · job " + job.id, "running");
 

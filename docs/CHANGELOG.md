@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+- **Three fixes.** Scene images work against a Local Media Studio that
+  answers with `job_id` (the app read only `id` or `job.id`). The FOUNDRY tail
+  and the cloud-run progress read a generic train log (`logs/train.log`, else
+  the newest `logs/train_*.log`) instead of a file named after a person.
+  Hugging Face joins the hosts the app will open, for the model and character
+  pages.
 - **A model catalog and an installer for it.** `models/catalog.json` lists the
   base models Tulpa Studio is built around — stock GLM-4.7-Flash and the
   abliterated derivative — with licence, size, SHA-256 and RAM cost per

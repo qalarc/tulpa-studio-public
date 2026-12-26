@@ -792,13 +792,14 @@ fn window_title_for_ram(version: &str, gb: f64) -> String {
     )
 }
 
-/// Hosts `open_external` will open. The goetica.ai platform + the Qalarc
-/// GitHub — nothing else.
+/// Hosts `open_external` will open. The goetica.ai platform, the Qalarc
+/// GitHub, and Hugging Face (the model and character pages) — nothing else.
 const EXTERNAL_HOSTS: &[&str] = &[
     "goetica.ai",
     "www.goetica.ai",
     "chat.goetica.ai",
     "github.com",
+    "huggingface.co",
 ];
 
 /// Opens an https URL in the system browser. Strict allow-list: this is the
@@ -979,6 +980,7 @@ mod title_tests {
             "https://goetica.ai/suite/companions",
             "https://chat.goetica.ai/",
             "https://github.com/qalarc/tulpa-studio-public",
+            "https://huggingface.co/Qalarc/tulpa-stolas-GLM-4.7-Flash-abl",
         ] {
             assert!(EXTERNAL_HOSTS.contains(&host_of(ok)), "{ok}");
             assert!(!ok.contains(".."));
