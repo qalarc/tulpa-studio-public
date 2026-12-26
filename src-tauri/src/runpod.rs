@@ -1124,15 +1124,23 @@ mod tests {
         let dir = tmp.join("nested/deeper");
         let p = runpod_key_write_impl(&dir, "  rp_abcdefgh12345678  ").expect("write");
         assert_eq!(p, dir.join("runpod_key"));
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "key file must be 0600, got {:o}", mode);
+        // the 0600 mode is a unix permission; Windows keeps the test's other halves
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "key file must be 0600, got {:o}", mode);
+        }
         let body = std::fs::read_to_string(&p).unwrap();
         assert_eq!(body, "rp_abcdefgh12345678\n", "trimmed + trailing newline");
         // idempotent rewrite keeps perms
         runpod_key_write_impl(&dir, "rp_zyxwvu98765432").unwrap();
-        let mode2 = std::fs::metadata(&p).unwrap().permissions().mode();
-        assert_eq!(mode2 & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode2 = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode2 & 0o777, 0o600);
+        }
         // degenerate keys refused — nothing written
         assert!(runpod_key_write_impl(&tmp.join("x"), "short").is_err());
         assert!(runpod_key_write_impl(&tmp.join("x"), "").is_err());

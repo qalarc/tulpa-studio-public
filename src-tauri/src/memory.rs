@@ -462,6 +462,9 @@ fn unload_models_sync(models: Vec<OllamaModelEntry>, dry: bool) -> Result<String
 mod tests {
     use super::*;
 
+    // the three tests below read /proc: Linux only (the parsers they rely on
+    // have their own pure tests, which run everywhere)
+    #[cfg(target_os = "linux")]
     #[test]
     fn mem_detail_sane_and_reports_live_state() {
         // Evidence test: prints the REAL snapshot (built while a ~70GB
@@ -498,6 +501,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn uptime_hhmm_parses_for_a_live_pid() {
         // Self is a live pid — must produce hh:mm (or None only if unreadable,
@@ -577,6 +581,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn proc_state_reads_own_state() {
         let s = proc_state(std::process::id()).expect("own /proc state");

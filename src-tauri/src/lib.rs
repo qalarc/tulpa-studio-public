@@ -649,6 +649,8 @@ fn read_mem_available_gib() -> Result<f64, String> {
 
 #[cfg(test)]
 mod mem_tests {
+    // /proc/meminfo exists on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn mem_available_sane_on_linux() {
         let gb = super::read_mem_available_gib().expect("read MemAvailable");

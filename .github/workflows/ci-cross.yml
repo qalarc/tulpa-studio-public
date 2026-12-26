@@ -1,7 +1,8 @@
 name: Cross-platform probe
 
 # What it takes to build Tulpa Studio on Windows and macOS. Informational
-# until both are green: it reports, and never blocks main.
+# until both are green: it reports, and never blocks main. Each run tries an
+# unsigned installer and keeps it under the run's artifacts for 14 days.
 
 on:
   workflow_dispatch:
@@ -19,8 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "windows x86_64", os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { name: "macOS Apple Silicon", os: macos-latest, target: aarch64-apple-darwin }
+          - { name: "windows x86_64", os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis, artifact: windows-x86_64 }
+          - { name: "macOS Apple Silicon", os: macos-latest, target: aarch64-apple-darwin, bundles: dmg, artifact: macos-aarch64 }
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +36,23 @@ jobs:
       - name: Build the binary
         working-directory: src-tauri
         run: cargo build --release --locked
+
+      # the CLI major.minor.patch is pinned to the `tauri` crate in Cargo.lock
+      - name: Bundle the app (unsigned)
+        continue-on-error: true
+        shell: bash
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: npx --yes @tauri-apps/cli@2.11.5 build --bundles "$BUNDLES" -- --locked
+
+      - name: Keep the bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tulpa-studio-${{ matrix.artifact }}
+          path: src-tauri/target/release/bundle/**/*
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: List the Linux-only assumptions that remain
         if: always()
