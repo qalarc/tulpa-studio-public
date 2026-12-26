@@ -622,29 +622,18 @@ fn open_path(path: String) -> Result<String, String> {
 
 // ---------------- mem_available (v0.2.2 SYS RAM statusline) ----------------
 
-/// Read MemAvailable from /proc/meminfo, return it in GiB. Lets the UI show
-/// why things feel sluggish while a ~70GB training job holds the machine —
-/// the statusline turns the value red below 10 GiB.
+/// Available RAM in GiB, on every system (memory::system_memory). Lets the UI
+/// show why things feel sluggish while a ~70GB training job holds the
+/// machine — the statusline turns the value red below 10 GiB.
 #[tauri::command]
 fn mem_available() -> Result<f64, String> {
     read_mem_available_gib()
 }
 
 fn read_mem_available_gib() -> Result<f64, String> {
-    let s = std::fs::read_to_string("/proc/meminfo")
-        .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
-    for line in s.lines() {
-        if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            let kb: f64 = rest
-                .trim()
-                .trim_end_matches("kB")
-                .trim()
-                .parse()
-                .map_err(|e| format!("bad MemAvailable value: {e}"))?;
-            return Ok(kb * 1024.0 / 1_073_741_824.0);
-        }
-    }
-    Err("MemAvailable line not found in /proc/meminfo".into())
+    crate::memory::system_memory()
+        .map(|m| m.avail_gb)
+        .ok_or_else(|| "the system would not say how much memory is available".to_string())
 }
 
 #[cfg(test)]

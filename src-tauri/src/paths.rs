@@ -128,10 +128,17 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("tulpa-studio"))
 }
 
+/// Find `bin` on PATH. Windows installs its launcher as `<bin>.exe`, so there
+/// the suffixed name is looked for too (pip's `hf.exe`, `ollama.exe`).
 fn which(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{bin}.exe"), bin.to_string()]
+    } else {
+        vec![bin.to_string()]
+    };
     std::env::split_paths(&path)
-        .map(|dir| dir.join(bin))
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .find(|candidate| candidate.is_file())
 }
 

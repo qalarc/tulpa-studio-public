@@ -37,6 +37,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # pulls tokio transitively; declaring it for tokio::time is zero-cost)
 tokio = { version = "1", features = ["time"] }
 
+# v0.4.55: the memory panel, the status line and the MODELS host line on the
+# systems without /proc. Both crates were already in the dependency graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation"] }
+
 # v0.3.3: release profile — thin LTO + single codegen unit. Smaller binary
 # (cross-crate inlining actually lands) at effectively the same wall-clock for
 # a graph this size; codegen-units=1 only costs on clean full rebuilds.

@@ -4336,6 +4336,7 @@ name = "tulpa-studio"
 version = "0.4.54"
 dependencies = [
  "futures-util",
+ "libc",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -4344,6 +4345,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -281,38 +281,63 @@ fn parse_show(name: &str, size_bytes: u64, show: &Value) -> ModelSpec {
     }
 }
 
-fn read_meminfo(key: &str) -> Option<f64> {
-    meminfo_value(&std::fs::read_to_string("/proc/meminfo").ok()?, key)
+/// (total, available) host RAM in GiB, to one decimal, on every system
+/// (memory::system_memory). `None` when the system will not say.
+fn host_ram_gib() -> Option<(f64, f64)> {
+    let m = crate::memory::system_memory()?;
+    let tenth = |g: f64| (g * 10.0).round() / 10.0;
+    Some((tenth(m.total_gb), tenth(m.avail_gb)))
 }
 
-/// One /proc/meminfo field, in GiB. `key` is the field name WITH its colon:
-/// without it the ":" stays glued to the number and nothing parses — which is
-/// how the MODELS host line read "0 GiB free of 0 GiB" on every machine.
-fn meminfo_value(txt: &str, key: &str) -> Option<f64> {
-    for line in txt.lines() {
-        if let Some(rest) = line.strip_prefix(key) {
-            let kb: f64 = rest
-                .trim()
-                .trim_end_matches("kB")
-                .trim()
-                .parse()
-                .ok()?;
-            return Some((kb / 1024.0 / 1024.0 * 10.0).round() / 10.0);
-        }
-    }
-    None
-}
-
+/// The CPU's marketing name: /proc/cpuinfo on Linux, sysctl on macOS, the
+/// registry on Windows. "unknown CPU" when none of them answers.
 fn read_cpu_model() -> String {
-    std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                l.strip_prefix("model name")
-                    .map(|r| r.trim_start_matches(|c: char| c == ':' || c == ' ').to_string())
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    l.strip_prefix("model name")
+                        .map(|r| r.trim_start_matches(|c: char| c == ':' || c == ' ').to_string())
+                })
             })
-        })
-        .unwrap_or_else(|| "unknown CPU".into())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::memory::macos_sysctl_string(b"machdep.cpu.brand_string\0")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("reg")
+            .args(["query", r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "/v", "ProcessorNameString"])
+            .output()
+            .ok()
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        String::new()
+    }
+}
+
+/// The CPU name for the host line, or "unknown CPU" when the system gave none.
+fn read_cpu_model_or_unknown() -> String {
+    match read_cpu_model() {
+        cpu if cpu.trim().is_empty() => "unknown CPU".into(),
+        cpu => cpu,
+    }
 }
 
 /// Full catalog: tags + sizes + per-tag /api/show + residency + host profile.
@@ -384,12 +409,12 @@ pub async fn model_specs() -> Result<SpecsBundle, String> {
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let (mem_total_gib, mem_available_gib) = host_ram_gib().unwrap_or((0.0, 0.0));
     Ok(SpecsBundle {
         host: HostProfile {
-            cpu: read_cpu_model(),
-            // the field name WITH its colon — see meminfo_value
-            mem_total_gib: read_meminfo("MemTotal:").unwrap_or(0.0),
-            mem_available_gib: read_meminfo("MemAvailable:").unwrap_or(0.0),
+            cpu: read_cpu_model_or_unknown(),
+            mem_total_gib,
+            mem_available_gib,
             ollama_version: version,
         },
         models,
@@ -752,14 +777,5 @@ mod tests {
         // junk-tolerant
         assert_eq!(parse_pull_line(""), None);
         assert_eq!(parse_pull_line("not json"), None);
-    }
-
-    #[test]
-    fn meminfo_value_needs_the_colon_and_returns_gib() {
-        let sample = "MemTotal:       130489160 kB\nMemFree:        16848464 kB\nMemAvailable:   82659172 kB\n";
-        assert_eq!(meminfo_value(sample, "MemTotal:"), Some(124.4));
-        assert_eq!(meminfo_value(sample, "MemAvailable:"), Some(78.8));
-        assert_eq!(meminfo_value(sample, "MemTotal"), None); // the old call site
-        assert_eq!(meminfo_value(sample, "SwapTotal:"), None);
     }
 }

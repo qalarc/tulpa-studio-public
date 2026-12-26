@@ -17,8 +17,14 @@
 //! Dry-run guard: TULPA_DRY_STOP=1 (or true) makes train_stop/unload_models
 //! LOG exactly what they would kill and touch nothing — so the stop path can
 //! be verified live against a REAL training run without aborting it.
+//!
+//! Platforms (v0.4.55): the memory numbers come from the system on all three
+//! — /proc on Linux, sysctl on macOS, GlobalMemoryStatusEx on Windows. The
+//! trainer controls are Linux-only, because the trainer is: elsewhere they
+//! say so in their usual "nothing to …" words.
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -34,9 +40,10 @@ fn dry_stop() -> bool {
         .unwrap_or(false)
 }
 
-// ---------------- /proc readers ----------------
+// ---------------- /proc readers (Linux) ----------------
 
 /// Parse /proc/meminfo into { field -> GiB } (values are kB in the file).
+#[cfg(target_os = "linux")]
 fn meminfo_gib() -> HashMap<String, f64> {
     let mut out = HashMap::new();
     let Ok(s) = std::fs::read_to_string("/proc/meminfo") else {
@@ -52,12 +59,219 @@ fn meminfo_gib() -> HashMap<String, f64> {
     out
 }
 
-/// 1-minute load average from /proc/loadavg (first field).
+// ---------------- system memory ----------------
+//
+// Linux reads /proc/meminfo. macOS asks sysctl (hw.memsize, hw.pagesize, the
+// vm.page_* counters, vm.swapusage). Windows asks GlobalMemoryStatusEx. One
+// shape for all three, so the MEMORY panel, the status line and the MODELS
+// host line show real numbers everywhere.
+
+/// Physical memory and swap, in GiB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SystemMemory {
+    pub total_gb: f64,
+    pub avail_gb: f64,
+    pub swap_total_gb: f64,
+    pub swap_used_gb: f64,
+}
+
+impl SystemMemory {
+    /// What an unreadable system reports: zeros, never a guess.
+    pub const UNREADABLE: SystemMemory = SystemMemory {
+        total_gb: 0.0,
+        avail_gb: 0.0,
+        swap_total_gb: 0.0,
+        swap_used_gb: 0.0,
+    };
+
+    #[cfg_attr(target_os = "linux", allow(dead_code))] // Linux reads /proc in GiB
+    fn from_bytes(total: u64, avail: u64, swap_total: u64, swap_used: u64) -> SystemMemory {
+        const GIB: f64 = 1_073_741_824.0;
+        SystemMemory {
+            total_gb: total as f64 / GIB,
+            avail_gb: avail as f64 / GIB,
+            swap_total_gb: swap_total as f64 / GIB,
+            swap_used_gb: swap_used as f64 / GIB,
+        }
+    }
+}
+
+/// The system's memory right now. `None` when the system will not say.
+pub fn system_memory() -> Option<SystemMemory> {
+    platform_memory()
+}
+
+/// A string sysctl on macOS (`machdep.cpu.brand_string`): `None` when unset.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_sysctl_string(name: &[u8]) -> Option<String> {
+    use std::ffi::c_void;
+    // the length first, then the bytes
+    // SAFETY: a length query, then a buffer of that length.
+    unsafe {
+        let mut len: libc::size_t = 0;
+        if libc::sysctlbyname(
+            name.as_ptr() as *const libc::c_char,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+            || len == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        if libc::sysctlbyname(
+            name.as_ptr() as *const libc::c_char,
+            buf.as_mut_ptr() as *mut c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+        {
+            return None;
+        }
+        buf.pop(); // the NUL
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform_memory() -> Option<SystemMemory> {
+    let mi = meminfo_gib();
+    let total_gb = mi.get("MemTotal").copied()?;
+    let avail_gb = mi.get("MemAvailable").copied().unwrap_or(0.0);
+    let swap_total_gb = mi.get("SwapTotal").copied().unwrap_or(0.0);
+    let swap_free = mi.get("SwapFree").copied().unwrap_or(swap_total_gb);
+    Some(SystemMemory {
+        total_gb,
+        avail_gb,
+        swap_total_gb,
+        swap_used_gb: (swap_total_gb - swap_free).max(0.0),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn platform_memory() -> Option<SystemMemory> {
+    use std::ffi::c_void;
+    use libc::{c_char, size_t};
+
+    // Every call passes a writable buffer and declares its length. `name`
+    // must be NUL-terminated.
+    unsafe fn sysctl(name: &[u8], buf: *mut c_void, len: *mut size_t) -> bool {
+        unsafe {
+            libc::sysctlbyname(
+                name.as_ptr() as *const c_char,
+                buf,
+                len,
+                std::ptr::null_mut(),
+                0,
+            ) == 0
+        }
+    }
+    unsafe fn sysctl_int(name: &[u8]) -> Option<u32> {
+        let mut v: u32 = 0;
+        let mut len = std::mem::size_of::<u32>() as size_t;
+        unsafe { sysctl(name, &mut v as *mut u32 as *mut c_void, &mut len) }.then_some(v)
+    }
+    unsafe fn sysctl_u64(name: &[u8]) -> Option<u64> {
+        let mut v: u64 = 0;
+        let mut len = std::mem::size_of::<u64>() as size_t;
+        unsafe { sysctl(name, &mut v as *mut u64 as *mut c_void, &mut len) }.then_some(v)
+    }
+
+    // SAFETY: plain integer buffers of the declared length.
+    let total = unsafe { sysctl_u64(b"hw.memsize\0") }?;
+    // SAFETY: as above.
+    let page = u64::from(unsafe { sysctl_int(b"hw.pagesize\0") }.unwrap_or(4096));
+    // A page macOS can hand out without compressing or swapping anything
+    // first: free + inactive + speculative. (Activity Monitor keeps no single
+    // "available" number; this is the honest floor of it.)
+    let mut pages: u64 = 0;
+    let counters: [&[u8]; 3] = [
+        b"vm.page_free_count\0",
+        b"vm.page_inactive_count\0",
+        b"vm.page_speculative_count\0",
+    ];
+    for name in counters {
+        // SAFETY: as above.
+        pages += u64::from(unsafe { sysctl_int(name) }.unwrap_or(0));
+    }
+    let mut swap: libc::xsw_usage = unsafe { std::mem::zeroed() };
+    let mut swap_len = std::mem::size_of::<libc::xsw_usage>() as size_t;
+    // SAFETY: a zeroed struct of the declared length.
+    let has_swap = unsafe {
+        sysctl(
+            b"vm.swapusage\0",
+            &mut swap as *mut libc::xsw_usage as *mut c_void,
+            &mut swap_len,
+        )
+    };
+    let (swap_total, swap_used) = if has_swap {
+        (swap.xsu_total, swap.xsu_used)
+    } else {
+        (0, 0)
+    };
+    Some(SystemMemory::from_bytes(
+        total,
+        pages * page,
+        swap_total,
+        swap_used,
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_memory() -> Option<SystemMemory> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    // SAFETY: MEMORYSTATUSEX is plain integers; dwLength is the field to set.
+    let mut ms: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a valid pointer to a struct of the length it declares.
+    if unsafe { GlobalMemoryStatusEx(&mut ms) } == 0 {
+        return None;
+    }
+    // Windows reports one commit limit for RAM + page file together, so swap
+    // is what is left once physical memory is taken out.
+    let swap_total = ms.ullTotalPageFile.saturating_sub(ms.ullTotalPhys);
+    let commit_left = ms.ullAvailPageFile.saturating_sub(ms.ullAvailPhys);
+    Some(SystemMemory::from_bytes(
+        ms.ullTotalPhys,
+        ms.ullAvailPhys,
+        swap_total,
+        swap_total.saturating_sub(commit_left),
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn platform_memory() -> Option<SystemMemory> {
+    None
+}
+
+/// 1-minute load average: /proc/loadavg on Linux, getloadavg on macOS.
+/// Windows has no such number, so it reports 0.0.
 fn load1() -> f64 {
-    std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|f| f.parse().ok()))
-        .unwrap_or(0.0)
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| s.split_whitespace().next().and_then(|f| f.parse().ok()))
+            .unwrap_or(0.0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut load = [0f64; 3];
+        // SAFETY: a writable array of the length passed in.
+        if unsafe { libc::getloadavg(load.as_mut_ptr(), 3) } == 3 {
+            load[0]
+        } else {
+            0.0
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0.0
+    }
 }
 
 /// PIDs+cmdlines of live `llamafactory-cli train` processes, **filtered to
@@ -218,11 +432,7 @@ pub struct MemDetail {
 
 /// Everything except the /api/ps call — sync so cargo tests can exercise it.
 fn mem_detail_sync() -> MemDetail {
-    let mi = meminfo_gib();
-    let total = mi.get("MemTotal").copied().unwrap_or(0.0);
-    let avail = mi.get("MemAvailable").copied().unwrap_or(0.0);
-    let swap_total = mi.get("SwapTotal").copied().unwrap_or(0.0);
-    let swap_free = mi.get("SwapFree").copied().unwrap_or(swap_total);
+    let m = system_memory().unwrap_or(SystemMemory::UNREADABLE);
     let mut train_rss = 0.0;
     let mut train_up = None;
     let mut train_running = false;
@@ -232,16 +442,16 @@ fn mem_detail_sync() -> MemDetail {
         train_up = proc_uptime_hhmm(pid);
     }
     MemDetail {
-        total_gb: total,
-        used_gb: (total - avail).max(0.0),
-        avail_gb: avail,
+        total_gb: m.total_gb,
+        used_gb: (m.total_gb - m.avail_gb).max(0.0),
+        avail_gb: m.avail_gb,
         train_running,
         train_paused: train_running && train_paused(),
         train_rss_gb: train_rss,
         train_up,
         ollama_models: vec![], // filled by the async wrapper
-        swap_used_gb: (swap_total - swap_free).max(0.0),
-        swap_total_gb: swap_total,
+        swap_used_gb: m.swap_used_gb,
+        swap_total_gb: m.swap_total_gb,
         load1: load1(),
     }
 }
@@ -255,6 +465,19 @@ pub async fn mem_detail() -> Result<MemDetail, String> {
 }
 
 // ---------------- train_stop (clean stop + SIGKILL fallback) ----------------
+
+/// The "no trainer" answer. On Linux no `llamafactory-cli train` is running;
+/// elsewhere none can — local training is a Linux pipeline, and the panel
+/// says so instead of letting a button look like it merely missed one.
+fn no_trainer(verb: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("no `{TRAIN_PATTERN}` process — nothing to {verb}")
+    } else {
+        format!(
+            "local training does not run on this system (it is a Linux pipeline) — nothing to {verb}"
+        )
+    }
+}
 
 fn pattern_alive() -> bool {
     !llamafactory_pids().is_empty()
@@ -306,7 +529,7 @@ pub fn train_stop() -> Result<String, String> {
 pub fn train_stop_impl(dry: bool) -> Result<String, String> {
     let listing: Vec<String> = llamafactory_listings().into_iter().map(|(_, l)| l).collect();
     if listing.is_empty() {
-        return Ok("no `llamafactory-cli train` process — nothing to stop".into());
+        return Ok(no_trainer("stop"));
     }
     if dry {
         let msg = format!(
@@ -360,7 +583,7 @@ pub fn train_pause() -> Result<String, String> {
 pub fn train_pause_impl(dry: bool) -> Result<String, String> {
     let listing: Vec<String> = llamafactory_listings().into_iter().map(|(_, l)| l).collect();
     if listing.is_empty() {
-        return Ok("no `llamafactory-cli train` process — nothing to pause".into());
+        return Ok(no_trainer("pause"));
     }
     if dry {
         let msg = format!(
@@ -390,7 +613,7 @@ pub fn train_resume() -> Result<String, String> {
 pub fn train_resume_impl(dry: bool) -> Result<String, String> {
     let listing: Vec<String> = llamafactory_listings().into_iter().map(|(_, l)| l).collect();
     if listing.is_empty() {
-        return Ok("no `llamafactory-cli train` process — nothing to resume".into());
+        return Ok(no_trainer("resume"));
     }
     if dry {
         let msg = format!(
@@ -461,6 +684,107 @@ fn unload_models_sync(models: Vec<OllamaModelEntry>, dry: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- every system: real numbers, checked against the system's own ----
+
+    #[test]
+    fn system_memory_is_sane_on_this_system() {
+        let m = system_memory().expect("the system says how much memory it has");
+        println!(
+            "system memory: total={:.1} avail={:.1} swap={:.1}/{:.1} GiB load1={:.2}",
+            m.total_gb, m.avail_gb, m.swap_used_gb, m.swap_total_gb, load1()
+        );
+        assert!(m.total_gb > 0.5 && m.total_gb < 8192.0, "implausible total RAM: {:.1}", m.total_gb);
+        assert!(m.avail_gb > 0.0 && m.avail_gb < m.total_gb, "available {:.1} of {:.1}", m.avail_gb, m.total_gb);
+        assert!(
+            m.swap_used_gb >= 0.0 && m.swap_used_gb <= m.swap_total_gb.max(0.01),
+            "swap used {:.2} of {:.2}",
+            m.swap_used_gb, m.swap_total_gb
+        );
+        assert!(load1() >= 0.0 && load1() < 1024.0);
+        // the panel is built from it, unchanged
+        let d = mem_detail_sync();
+        assert_eq!(d.total_gb, m.total_gb);
+        assert!((d.used_gb + d.avail_gb - m.total_gb).abs() < 1e-9);
+        assert!(!d.train_running, "no trainer can be running in a test");
+    }
+
+    #[test]
+    fn system_memory_from_bytes() {
+        const GIB: u64 = 1_073_741_824;
+        let m = SystemMemory::from_bytes(32 * GIB, 4 * GIB, 0, 0);
+        assert_eq!(m.total_gb, 32.0);
+        assert_eq!(m.avail_gb, 4.0);
+        assert_eq!((m.swap_total_gb, m.swap_used_gb), (0.0, 0.0));
+    }
+
+    /// macOS: total must equal `hw.memsize` exactly, and swap — when there is
+    /// any — must agree with what `sysctl vm.swapusage` prints (in MB).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_memory_agrees_with_sysctl() {
+        let m = system_memory().unwrap();
+        let said = |what: &str| {
+            std::process::Command::new("sysctl")
+                .args(["-n", what])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+        let memsize: u64 = said("hw.memsize").parse().expect("hw.memsize");
+        assert!(
+            (m.total_gb * 1_073_741_824.0 - memsize as f64).abs() < 1.0,
+            "total {:.4} GiB, hw.memsize {memsize}",
+            m.total_gb
+        );
+        // "total = 1024.00M  used = 0.57M  free = 1023.43M  (encrypted)"
+        let swap = said("vm.swapusage");
+        let mb = |key: &str| -> Option<f64> {
+            let rest = &swap[swap.find(key)? + key.len()..];
+            let num: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            num.parse::<f64>().ok().map(|v| v / 1024.0)
+        };
+        println!("vm.swapusage: {swap:?}; read as {:.3}/{:.3} GiB", m.swap_used_gb, m.swap_total_gb);
+        if let (Some(t), Some(u)) = (mb("total ="), mb("used =")) {
+            if t > 0.05 {
+                assert!((m.swap_total_gb - t).abs() / t < 0.05, "swap total {:.3} GiB, sysctl {t:.3}", m.swap_total_gb);
+                assert!((m.swap_used_gb - u).abs() < 0.02 + u * 0.1, "swap used {:.3} GiB, sysctl {u:.3}", m.swap_used_gb);
+            }
+        }
+    }
+
+    /// Windows: total must agree with what WMI reports for the machine (it
+    /// runs a little under GlobalMemoryStatusEx, by the firmware's reserve).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_memory_agrees_with_the_system() {
+        let m = system_memory().unwrap();
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"])
+            .output()
+            .expect("powershell");
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let n: u64 = text.parse().unwrap_or_else(|_| panic!("TotalPhysicalMemory {:?}: {}", text, String::from_utf8_lossy(&out.stderr)));
+        let diff = (m.total_gb * 1_073_741_824.0 - n as f64).abs();
+        assert!(diff < 268_435_456.0, "total {:.3} GiB, WMI {n}", m.total_gb);
+    }
+
+    /// The trainer controls answer in their "nothing to …" words on every
+    /// system — and never signal anything while saying it.
+    #[test]
+    fn trainer_controls_answer_without_a_trainer() {
+        for (msg, verb) in [
+            (train_stop_impl(true).unwrap(), "stop"),
+            (train_pause_impl(true).unwrap(), "pause"),
+            (train_resume_impl(true).unwrap(), "resume"),
+        ] {
+            if cfg!(target_os = "linux") && pattern_alive() {
+                continue; // a live trainer: the dry run lists it instead (covered below)
+            }
+            assert!(msg.contains(&format!("nothing to {verb}")), "{verb}: {msg}");
+        }
+    }
 
     // the three tests below read /proc: Linux only (the parsers they rely on
     // have their own pure tests, which run everywhere)
