@@ -48,6 +48,16 @@ ABL_GGUF = "mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF"
 # (quant, rough RAM to run it with a 32K context, in GB — rule of thumb: file + ~4-6)
 QUANTS = [("Q3_K_M", 18), ("Q4_K_M", 23), ("Q5_K_M", 27), ("Q6_K", 31), ("Q8_0", 38)]
 
+# Characters Qalarc has published: one LoRA adapter and the prompt that runs it.
+CHARACTERS = [
+    ("stolas", "Stolas", "Qalarc/tulpa-stolas-GLM-4.7-Flash-abl",
+     "The house character: an owl-spirit teacher of astronomy, herbs and precious stones, raised with "
+     "Tulpa Studio. A LoRA adapter on the abliterated base, plus the character prompt that runs it."),
+    ("diogenes", "Diogenes", "Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl",
+     "Diogenes of Sinope as a character: terse, pithy, mocking of pretension. A small first training, "
+     "so the prompt does more of the work than the weights."),
+]
+
 
 def api(path):
     with urllib.request.urlopen(urllib.request.Request(API + path, headers=UA), timeout=60) as r:
@@ -123,6 +133,45 @@ def model_info(repo):
     return m
 
 
+def split_modelfile(text):
+    """A character's Modelfile → (the base it is built on, the lines the installer writes itself)."""
+    lines = [l for l in text.splitlines() if l.strip() and not l.startswith("#")]
+    froms = [l[len("FROM "):] for l in lines if l.startswith("FROM ")]
+    if len(froms) != 1:
+        sys.exit("a character Modelfile needs exactly one FROM line")
+    return froms[0], [l for l in lines if not l.startswith(("FROM ", "ADAPTER "))]
+
+
+def character(slug, name, repo, summary):
+    """A character pack Qalarc published: one LoRA .gguf and the Modelfile that runs it.
+    Everything is read from the published repo, so the catalog cannot drift from the pack."""
+    m = model_info(repo)
+    card = m.get("cardData") or {}
+    if card.get("license") != "mit" or card.get("base_model") != ABL:
+        sys.exit(f"{repo}: card says license={card.get('license')!r} base_model={card.get('base_model')!r} "
+                 f"— review before listing it")
+    items = {i["path"]: i for i in tree(repo)}
+    ggufs = [p for p in items if p.endswith(".gguf")]
+    if len(ggufs) != 1:
+        sys.exit(f"{repo}: expected exactly one .gguf, found {ggufs}")
+    base, lines = split_modelfile(download(repo, "Modelfile").decode("utf-8"))
+    e = file_entry(repo, items[ggufs[0]])
+    return {
+        "id": slug, "name": name, "role": "character",
+        "publisher": "goetica.ai (Qalarc)",
+        "upstream": {"repo": repo, "revision": m.get("sha"), "url": f"{API}/{repo}"},
+        "license": {"spdx": "MIT", "url": f"{API}/{repo}"},
+        "hosting": "qalarc",
+        "requires": "glm-4.7-flash-abliterated",
+        "summary": summary,
+        "variants": [{"file": e["path"], "size_bytes": e["size_bytes"], "sha256": e["sha256"],
+                      "name": "lora", "default": True, "format": "gguf-lora", "ram_gb": 23,
+                      "tulpa_dir": "adapters", "ollama_tag": f"glm-4.7-flash-abl:{slug}",
+                      "modelfile_from": base, "modelfile_lines": lines,
+                      "sources": [{"kind": "https", "url": f"{API}/{repo}/resolve/main/{{file}}"}]}],
+    }
+
+
 def build(today=TODAY):
     stock, abl = model_info(STOCK), model_info(ABL)
     for repo, m, want in ((STOCK, stock, "MIT"), (ABL, abl, "MIT")):
@@ -142,10 +191,12 @@ def build(today=TODAY):
         "notes": (
             "Where the models Tulpa Studio uses come from — written for people and for AI agents. "
             "Every file below is checked for size and SHA-256 by scripts/get_models.py; `ollama` "
-            "sources are pulled by Ollama, which verifies its own digests. All of these are "
-            "upstream, public, MIT-licensed repos; Qalarc hosts none of them yet. "
+            "sources are pulled by Ollama, which verifies its own digests. The base models are upstream, "
+            "public, MIT-licensed repos and Qalarc hosts none of their bytes; entries marked "
+            "`hosted: qalarc` are character adapters Qalarc published itself, each on its base. "
             "`ollama_tag` is the name Tulpa Studio's house base, LoRA shelf and training pipeline "
-            "expect — get_models.py --ollama creates it. An entry with status 'planned' cannot be "
+            "expect — get_models.py --ollama creates it. A character (`gguf-lora`) is installed on the "
+            "base it names in `requires`. An entry with status 'planned' cannot be "
             "installed yet; it is listed so nobody has to guess."
         ),
         "models": [
@@ -196,6 +247,7 @@ def build(today=TODAY):
                     dict(snapshot_variant(ABL, "models/glm-4.7-flash-abl", 70), ollama_tag=None),
                 ],
             },
+            *[character(*c) for c in CHARACTERS],
             {
                 "id": "tulpa-engine-kit",
                 "name": "Tulpa engine kit",

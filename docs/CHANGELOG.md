@@ -17,6 +17,11 @@
   in Ollama, keeps a finished file it has already verified, and never
   overwrites one that does not match. Repo-level: this changes no code in the
   app.
+- **Two characters published.** Stolas and Diogenes are on Hugging Face as
+  `Qalarc/tulpa-<name>-GLM-4.7-Flash-abl` (MIT): each a LoRA adapter and the
+  Modelfile that runs it. Both are in the catalog, so
+  `python3 scripts/get_models.py install stolas --ollama` installs one onto
+  the abliterated base and creates `glm-4.7-flash-abl:stolas`.
 
 ## v0.4.54 (public release — portable workspace, first public build)
 

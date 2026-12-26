@@ -119,7 +119,14 @@ fetches them and creates the tags the app expects:
 ```bash
 python3 scripts/get_models.py list                                        # what's there and where from
 python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama  # pull it, create glm-4.7-flash-abl:32k
+python3 scripts/get_models.py install stolas --ollama                     # a character, on that base
 ```
+
+**Two characters are published the same way** — Stolas and Diogenes, each a
+LoRA adapter plus the prompt that runs it (MIT), at
+[`Qalarc/tulpa-stolas-GLM-4.7-Flash-abl`](https://huggingface.co/Qalarc/tulpa-stolas-GLM-4.7-Flash-abl)
+and [`Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl`](https://huggingface.co/Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl).
+They need the abliterated base first.
 
 Each model carries its own licence; this repo's MIT covers the app, not the
 weights. Details for agents: [AGENTS.md › Getting models](AGENTS.md#getting-models).

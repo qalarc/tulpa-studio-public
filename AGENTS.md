@@ -191,6 +191,7 @@ for people — read it before guessing which base to pull. Live copy:
 python3 scripts/get_models.py list                                        # the catalog, one command per variant
 python3 scripts/get_models.py install glm-4.7-flash-abliterated --dry-run # the plan; nothing is downloaded
 python3 scripts/get_models.py install glm-4.7-flash-abliterated --ollama  # pull it, then create the house tag
+python3 scripts/get_models.py install stolas --ollama                     # a character, on its base
 ```
 
 `scripts/get_models.py` is standard-library Python and runs on its own —
@@ -205,6 +206,7 @@ python3 get_models.py list            # reads the live catalog; --catalog or TUL
 |---|---|---|
 | `glm-4.7-flash` | the stock base the app is built around | Ollama library tag `glm-4.7-flash`, `unsloth/GLM-4.7-Flash-GGUF`, or the HF safetensors (`bf16`) |
 | `glm-4.7-flash-abliterated` | the refusal-direction-removed base — a third-party MIT derivative by `huihui-ai` | `mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF` through Ollama, or the HF safetensors |
+| `stolas`, `diogenes` | characters Qalarc published: a LoRA adapter (39 MiB) and the prompt that runs it | `Qalarc/tulpa-<name>-GLM-4.7-Flash-abl` on Hugging Face — installed on the abliterated base |
 | `tulpa-engine-kit` | the engine workspace above | **planned** — not published; `install` refuses it |
 
 Rules of the road:

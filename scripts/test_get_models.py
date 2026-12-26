@@ -386,19 +386,27 @@ class GetModelsTests(unittest.TestCase):
 
     # ---- character adapters -------------------------------------------------
 
-    def lora_catalog(self, data, base):
-        """A base entry and a character adapter that rides on its Ollama tag."""
+    def lora_catalog(self, data, base, modelfile_from="glm-4.7-flash-abl:32k"):
+        """A base entry and a character adapter that rides on one of its Ollama tags."""
         lora = {"name": "t1", "format": "gguf-lora", "ram_gb": 23, "file": "char.gguf",
                 "size_bytes": len(data), "sha256": sha(data), "tulpa_dir": "adapters",
-                "ollama_tag": "glm-4.7-flash-abl:char", "modelfile_from": "glm-4.7-flash-abl:32k",
+                "ollama_tag": "glm-4.7-flash-abl:char", "modelfile_from": modelfile_from,
                 "modelfile_lines": ['PARAMETER stop "<|user|>"', 'SYSTEM "You are a test character."'],
                 "sources": [{"kind": "https", "url": f"{base}/{{file}}"}]}
         base_model = {"id": "base-abl", "name": "base", "role": "base", "license": {"spdx": "MIT"},
-                      "variants": [{"name": "ollama", "format": "ollama",
+                      "variants": [{"name": "ollama", "format": "ollama", "ollama_tag": "glm-4.7-flash-abl:32k",
                                     "sources": [{"kind": "ollama", "ref": "hf.co/o/r:Q4_K_M"}]}]}
         char = {"id": "char", "name": "Char", "role": "character", "license": {"spdx": "MIT"},
                 "requires": "base-abl", "variants": [lora]}
         return catalog(base_model, char)
+
+    def test_a_character_modelfile_splits_into_base_and_lines(self):
+        mf = ('# a comment\nFROM hf.co/o/r:Q4_K_M\nTEMPLATE "x"\nADAPTER ./char.gguf\n'
+              'SYSTEM """You are a test."""\n')
+        self.assertEqual(build_catalog.split_modelfile(mf),
+                         ("hf.co/o/r:Q4_K_M", ['TEMPLATE "x"', 'SYSTEM """You are a test."""']))
+        with self.assertRaises(SystemExit):
+            build_catalog.split_modelfile("FROM a\nFROM b\n")
 
     def test_a_character_adapter_rides_on_its_base_tag(self):
         data = os.urandom(70_000)
@@ -438,6 +446,19 @@ class GetModelsTests(unittest.TestCase):
             self.assertEqual(code, 0, out + err)
             self.assertIn("ADAPTER <the downloaded adapter>", out)
             self.assertIn("needs the base model 'base-abl'", out)
+
+    def test_the_base_hint_asks_for_the_house_tag_only_when_the_adapter_rides_on_it(self):
+        data = b"1"
+        with serving(self.root) as base:
+            (self.root / "char.gguf").write_bytes(data)
+            # on the plain pulled tag: a plain install of the base is enough
+            self.fake_ollama()
+            cat = self.lora_catalog(data, base, modelfile_from="hf.co/o/r:Q4_K_M")
+            code, out, err = self.run_main("install", "char", "--catalog", self.write_catalog(cat),
+                                           "--dest", str(self.root / "out"), "--ollama", "--json")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("install base-abl), then rerun", err)
+            self.assertNotIn("base-abl --ollama", err)
 
     def test_check_names_an_adapter_that_cannot_be_placed(self):
         bad = self.lora_catalog(b"1", "http://x")

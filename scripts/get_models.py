@@ -359,6 +359,15 @@ def tag_exists(tag):
         subprocess.run(["ollama", "show", tag], capture_output=True).returncode == 0
 
 
+def base_hint(cat, model, variant):
+    """How to install the base an adapter waits for: its catalog id, with --ollama only when the
+    adapter rides on a house tag that only --ollama creates."""
+    req = model.get("requires") or variant.get("modelfile_from")
+    base = next((m for m in cat["models"] if m.get("id") == req), None)
+    house = default_variant(base).get("ollama_tag") if base and base.get("variants") else None
+    return req + (" --ollama" if house and house == variant.get("modelfile_from") else "")
+
+
 def dest_dir_for(tulpa_dir, args):
     """--dest, else TULPA_MODELS_DIR, else the entry's tulpa_dir under TULPA_WEIGHTS_HOME (or ./), else ./models."""
     if args.dest:
@@ -467,7 +476,7 @@ def cmd_install(args):
         elif lora and not tag_exists(v["modelfile_from"]):
             needs = v["modelfile_from"]
             out(f"  {needs} is not in Ollama yet — install the base first "
-                f"(get_models.py install {model.get('requires') or needs} --ollama), then rerun this command; "
+                f"(get_models.py install {base_hint(cat, model, v)}), then rerun this command; "
                 "the adapter file is kept")
         elif tag_exists(tag) and not args.replace_tag:
             # An existing house tag is load-bearing: every shelf adapter is
