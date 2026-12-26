@@ -1,0 +1,47 @@
+name: Cross-platform probe
+
+# What it takes to build Tulpa Studio on Windows and macOS. Informational
+# until both are green: it reports, and never blocks main.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cross-platform]
+  pull_request:
+    branches: [main]
+
+jobs:
+  probe:
+    name: ${{ matrix.name }}
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "windows x86_64", os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: "macOS Apple Silicon", os: macos-latest, target: aarch64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Compile and test
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build the binary
+        working-directory: src-tauri
+        run: cargo build --release --locked
+
+      - name: List the Linux-only assumptions that remain
+        if: always()
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          echo "process and shell tools the backend calls by name:"
+          grep -rnoE '"(pgrep|pkill|kill|bash|sh|setsid|nohup|flock|xdg-open|python3|python)"' src | sort | uniq -c || true
+          echo "files under /proc it reads:"
+          grep -rnoE '/proc/[a-z]+' src | sort | uniq -c || true
