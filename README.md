@@ -90,8 +90,13 @@ The app is not code-signed, so your desktop will warn you the first time.
 Build it from source if you would rather not trust a binary — it takes one
 command (see [AGENTS.md](AGENTS.md)).
 
-> macOS and Windows: not built yet. The backend reads `/proc` and uses
-> `setsid`, `flock` and `pgrep`; it is Linux-first today.
+> **macOS and Windows — builds exist, releases do not.** CI builds an unsigned
+> `.dmg` for Apple Silicon and an NSIS `.exe` for 64-bit Windows on every push
+> to the `cross-platform` branch (kept 14 days under that run's artifacts).
+> Nobody has run them on a real Mac or PC yet. Expect the window, chat and the
+> model pages. The trainer's status, pause and stop and the host memory line
+> read `/proc` and shell out to `pgrep` and `flock`, so they are inert there;
+> training needs Linux or the cloud lane.
 
 ## Quick start
 
@@ -211,7 +216,7 @@ Honest list, so nobody has to find these the hard way:
 - **Local LoRA training needs a lot of RAM** — roughly 70 GB free for a 30B base at bf16. Use the cloud lane, or a smaller base, on a smaller machine.
 - **Blend Lab "Path B" (weighted merge) is reviewed but untested live** — it needs about 60 GB RAM. The stacking path works but on current Ollama applies adapters at equal strength.
 - **The compute-marketplace cards in FOUNDRY are placeholders.** RunPod itself works, from the RAISE TRAIN card.
-- Linux only; not code-signed; no auto-updater.
+- Linux is the only platform with a release; nothing is code-signed; no auto-updater.
 
 ---
 

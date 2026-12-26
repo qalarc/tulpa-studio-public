@@ -6,6 +6,14 @@
 
 ## Unreleased
 
+- **Windows and macOS build.** `home()` falls back to `$USERPROFILE`, so the
+  app has a home directory on Windows — every per-user default and the RunPod
+  key file hang off it. The tests that read `/proc` or a unix permission now
+  run only where those exist, and the composer tests each keep their own temp
+  directory instead of sharing file names, which Windows refuses to rewrite
+  while another test holds them open. CI builds an unsigned `.dmg` (Apple
+  Silicon) and an NSIS `.exe` (x64) from the `cross-platform` branch. Neither
+  has been run on a real machine, and neither is released.
 - **Three fixes.** Scene images work against a Local Media Studio that
   answers with `job_id` (the app read only `id` or `job.id`). The FOUNDRY tail
   and the cloud-run progress read a generic train log (`logs/train.log`, else
