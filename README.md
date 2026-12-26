@@ -134,6 +134,24 @@ LoRA adapter plus the prompt that runs it (MIT), at
 and [`Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl`](https://huggingface.co/Qalarc/tulpa-diogenes-GLM-4.7-Flash-abl).
 They need the abliterated base first.
 
+**Where to find more.** Every adapter is trained on one base, and runs on
+that one:
+
+- Trained on the abliterated base —
+  [the adapters that declare it](https://huggingface.co/models?other=base_model%3Ahuihui-ai%2FHuihui-GLM-4.7-Flash-abliterated)
+  (Stolas and Diogenes are in that list). They stack on `glm-4.7-flash-abl:32k`.
+- Trained on the stock base —
+  [its adapters](https://huggingface.co/models?other=base_model%3Azai-org%2FGLM-4.7-Flash),
+  or a plain search for [`glm-4.7 lora`](https://huggingface.co/models?search=glm-4.7%20lora).
+  They stack on `glm-4.7-flash:32k`.
+- Qalarc's own: [`huggingface.co/Qalarc`](https://huggingface.co/Qalarc).
+
+GET MORE's **SEARCH HUGGINGFACE** does the same search from inside the app,
+and marks what will not run on this base (Llama, Qwen, Mistral, Gemma). An
+adapter that names its base — in its card, its Modelfile or its
+`adapter_config.json` — is installed on the right one; one that says nothing
+is treated as stock. A LoRA for another model cannot be made to fit.
+
 Each model carries its own licence; this repo's MIT covers the app, not the
 weights. Details for agents: [AGENTS.md › Getting models](AGENTS.md#getting-models).
 

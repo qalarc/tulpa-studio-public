@@ -999,7 +999,7 @@ fn spawn_detached(program: &Path, args: &[&str], log: &Path) -> Result<(), Strin
     let err = out
         .try_clone()
         .map_err(|e| format!("cannot open {} for errors: {e}", log.display()))?;
-    let child = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .current_dir(hf_base())
         .stdin(Stdio::null())

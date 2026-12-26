@@ -1202,7 +1202,7 @@ async function runScene(manual) {
 
   await probeGenmedia();
   if (!genmediaUp) {
-    return setSceneStatus("GENMEDIA offline — auto-BG paused", "error");
+    return setSceneStatus("Scene studio offline — auto-BG paused", "error");
   }
 
   sceneBusy = true;
